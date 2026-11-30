@@ -290,6 +290,7 @@ test("tres noches cruzan de mes y una noche sale al día siguiente", () => {
   const tres = resolverFechasEstadia({ modo: "noches", entrada: "2026-11-29", noches: 3 });
   assert.equal(tres.ok, true);
   assert.equal(tres.salida, "2026-12-02");
+  assert.equal(resolverFechasEstadia({ modo: "noches", entrada: "2026-11-30", noches: 3 }).salida, "2026-12-03");
   assert.equal(tres.noches, 3);
   const una = resolverFechasEstadia({ modo: "noches", entrada: "2026-12-31", noches: 1 });
   assert.equal(una.salida, "2027-01-01");

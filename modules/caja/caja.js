@@ -183,16 +183,19 @@ const openDividirCuentaModal = (mesa) => {
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
-          <label class="block text-sm mb-1">Descuento</label>
+          <label class="block text-sm mb-1">Descuento en quetzales</label>
           <input name="descuento" id="split-descuento" type="number" min="0" step="0.01" class="input-base" value="0" />
+          <p class="text-xs text-zinc-500 mt-1">Ejemplo: 10 resta Q10. Cero no aplica descuento.</p>
         </div>
         <div>
-          <label class="block text-sm mb-1">Impuestos</label>
+          <label class="block text-sm mb-1">Impuestos en quetzales</label>
           <input name="impuestos" id="split-impuestos" type="number" min="0" step="0.01" class="input-base" value="0" />
+          <p class="text-xs text-zinc-500 mt-1">Monto a sumar, no un porcentaje. Cero si no aplica.</p>
         </div>
         <div>
-          <label class="block text-sm mb-1">Propina</label>
+          <label class="block text-sm mb-1">Propina en quetzales</label>
           <input name="propina" id="split-propina" type="number" min="0" step="0.01" class="input-base" value="0" />
+          <p class="text-xs text-zinc-500 mt-1">Ejemplo: 5. Cero si el cliente no deja propina.</p>
         </div>
       </div>
       <div class="rounded-2xl border border-zinc-700 bg-zinc-950 p-4 space-y-1">
@@ -203,9 +206,13 @@ const openDividirCuentaModal = (mesa) => {
         <label class="block text-sm mb-1">Método de pago</label>
         <select name="metodoPago" class="input-base" required>
           <option value="efectivo">Efectivo</option>
-          <option value="transferencia">Transferencia</option>
+          <option value="transferencia">Transferencia bancaria</option>
           <option value="tarjeta">Tarjeta</option>
+          <option value="tarjeta_debito">Tarjeta de débito</option>
+          <option value="tarjeta_credito">Tarjeta de crédito</option>
+          <option value="deposito">Depósito bancario</option>
         </select>
+        <p class="text-xs text-zinc-500 mt-1">El cobro queda con tu usuario, la fecha y la hora. Este pago es del restaurante y no se mezcla con la cuenta de hospedaje.</p>
       </div>
     `,
     onSubmit: async (fd) => {
@@ -367,9 +374,13 @@ const openCobroModal = (mesa) => {
         <label class="block text-sm mb-1">Método de pago</label>
         <select name="metodoPago" class="input-base" required>
           <option value="efectivo">Efectivo</option>
-          <option value="transferencia">Transferencia</option>
+          <option value="transferencia">Transferencia bancaria</option>
           <option value="tarjeta">Tarjeta</option>
+          <option value="tarjeta_debito">Tarjeta de débito</option>
+          <option value="tarjeta_credito">Tarjeta de crédito</option>
+          <option value="deposito">Depósito bancario</option>
         </select>
+        <p class="text-xs text-zinc-500 mt-1">El cobro queda con tu usuario, la fecha y la hora. Este pago es del restaurante y no se mezcla con la cuenta de hospedaje.</p>
       </div>
       <input type="hidden" name="subtotal" value="${subtotal}" />
     `,

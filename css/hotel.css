@@ -94,6 +94,32 @@
   gap: 0.75rem;
 }
 
+.gm-field {
+  display: grid;
+  gap: 0.28rem;
+}
+
+.gm-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #172b2a;
+}
+
+.gm-help {
+  color: #5e675f;
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.gm-resumen {
+  border: 1px solid #e3dac8;
+  background: #f7f4ee;
+  border-radius: 1rem;
+  padding: 0.9rem 1rem;
+  display: grid;
+  gap: 0.2rem;
+}
+
 .hotel-form .cols-2 {
   display: grid;
   grid-template-columns: 1fr;

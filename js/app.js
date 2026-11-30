@@ -173,6 +173,7 @@ const renderDashboard = (profile = {}) => {
         <p>${ahora.toLocaleDateString("es-GT", { weekday: "long", day: "numeric", month: "long" })} · ${escapeHtml(profile.rol || "")}</p>
       </div>
       <div class="flex flex-wrap gap-2 items-end">
+        <label class="gm-field text-sm">Periodo del informe
         <select id="dash-filter" class="input-base light-input w-auto">
           <option value="hoy">Hoy</option>
           <option value="ayer">Ayer</option>
@@ -181,8 +182,13 @@ const renderDashboard = (profile = {}) => {
           <option value="anio">Este año</option>
           <option value="personalizado">Personalizado</option>
         </select>
-        <input id="dash-from" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
-        <input id="dash-to" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
+        </label>
+        <label class="gm-field text-sm ${filtroActual === "personalizado" ? "" : "hidden"}">Desde
+        <input id="dash-from" type="date" class="input-base light-input w-auto" />
+        </label>
+        <label class="gm-field text-sm ${filtroActual === "personalizado" ? "" : "hidden"}">Hasta
+        <input id="dash-to" type="date" class="input-base light-input w-auto" />
+        </label>
       </div>
     </section>
 

@@ -82,15 +82,17 @@ const filaTarea = (tarea) => {
     ${
       esOperacion() && ["pendiente", "requiere_nueva_limpieza", "asignada"].includes(tarea.estado)
         ? `<form class="hotel-form mt-2" data-asignar="${tarea.id}">
+            <label class="gm-field"><span class="gm-label">Trabajador</span>
             <select name="personalId" class="input-base" required>
-              <option value="">Trabajador</option>
+              <option value="">Selecciona quién limpia</option>
               ${state.personal
                 .filter((item) => item.activo !== false)
                 .map((item) => `<option value="${item.id}">${escapeHtml(item.nombre)}</option>`)
                 .join("")}
             </select>
-            <select name="prioridad" class="input-base"><option value="normal">Normal</option><option value="alta">Alta</option><option value="baja">Baja</option></select>
-            <input name="observaciones" class="input-base" placeholder="Observaciones" value="${escapeHtml(tarea.observaciones || "")}" />
+            <small class="gm-help">Solo verá esta habitación y su checklist, sin datos del huésped.</small></label>
+            <label class="gm-field"><span class="gm-label">Prioridad</span><select name="prioridad" class="input-base"><option value="normal">Normal</option><option value="alta">Alta, atender primero</option><option value="baja">Baja</option></select></label>
+            <label class="gm-field"><span class="gm-label">Nota para el trabajador</span><input name="observaciones" class="input-base" placeholder="Ejemplo: revisar el aire" value="${escapeHtml(tarea.observaciones || "")}" /></label>
             <button class="btn-primary" type="submit">Asignar</button>
           </form>`
         : ""
@@ -104,8 +106,8 @@ const filaTarea = (tarea) => {
                   `<label class="flex gap-2 text-sm"><input type="checkbox" name="lista" value="${index}" ${item.lista ? "checked" : ""} /> ${escapeHtml(item.nombre)}</label>`
               )
               .join("")}
-            <input name="danos" class="input-base" placeholder="Reportar daños, si los hay" value="${escapeHtml(tarea.danos || "")}" />
-            <input name="observaciones" class="input-base" placeholder="Observaciones" value="${escapeHtml(tarea.observaciones || "")}" />
+            <label class="gm-field"><span class="gm-label">Daños encontrados</span><input name="danos" class="input-base" placeholder="Déjalo vacío si no hay daños" value="${escapeHtml(tarea.danos || "")}" /><small class="gm-help">Esto no cobra nada. Recepción registra la incidencia si corresponde.</small></label>
+            <label class="gm-field"><span class="gm-label">Observaciones de la limpieza</span><input name="observaciones" class="input-base" placeholder="Opcional" value="${escapeHtml(tarea.observaciones || "")}" /></label>
             ${tarea.estado !== "en_proceso" ? `<button class="btn-secondary" name="accion" value="iniciar" type="submit">Iniciar limpieza</button>` : `<button class="btn-primary" name="accion" value="terminar" type="submit">Terminar y enviar a revisión</button>`}
           </form>`
         : ""
@@ -113,7 +115,7 @@ const filaTarea = (tarea) => {
     ${
       esOperacion() && tarea.estado === "en_revision"
         ? `<form class="hotel-form mt-2" data-revisar="${tarea.id}">
-            <input name="observaciones" class="input-base" placeholder="Nota de revisión" />
+            <label class="gm-field"><span class="gm-label">Nota de revisión</span><input name="observaciones" class="input-base" placeholder="Qué se revisó" /><small class="gm-help">Aprobar deja la habitación disponible. Pedir nueva limpieza la mantiene bloqueada.</small></label>
             <button class="btn-primary" name="accion" value="aprobar" type="submit">Aprobar y dejar disponible</button>
             <button class="btn-danger" name="accion" value="rechazar" type="submit">Pedir nueva limpieza</button>
           </form>`
@@ -154,12 +156,12 @@ const renderPersonal = () => {
     ${tarjeta(
       "Registrar personal",
       `<form id="form-personal" class="hotel-form">
-        <input name="nombre" class="input-base" placeholder="Nombre completo" required />
-        <input name="telefono" class="input-base" placeholder="Teléfono" />
-        <input name="whatsapp" class="input-base" placeholder="WhatsApp" />
-        <input name="usuarioId" class="input-base" placeholder="UID de usuario, si tiene cuenta" />
-        <input name="fechaIngreso" type="date" class="input-base" />
-        <input name="observaciones" class="input-base" placeholder="Observaciones" />
+        <label class="gm-field"><span class="gm-label">Nombre completo</span><input name="nombre" class="input-base" placeholder="Ejemplo: María López" required /></label>
+        <label class="gm-field"><span class="gm-label">Teléfono</span><input name="telefono" class="input-base" placeholder="Ejemplo: 55551234" /></label>
+        <label class="gm-field"><span class="gm-label">WhatsApp</span><input name="whatsapp" class="input-base" placeholder="Ejemplo: 55551234" /></label>
+        <label class="gm-field"><span class="gm-label">Usuario del sistema</span><input name="usuarioId" class="input-base" placeholder="UID, solo si ya tiene cuenta" /><small class="gm-help">Si lo dejas vacío, igual puedes asignarle tareas. No verá la lista hasta tener usuario.</small></label>
+        <label class="gm-field"><span class="gm-label">Fecha de ingreso</span><input name="fechaIngreso" type="date" class="input-base" /></label>
+        <label class="gm-field"><span class="gm-label">Observaciones</span><input name="observaciones" class="input-base" placeholder="Opcional" /></label>
         <label class="text-sm"><input type="checkbox" name="activo" checked /> Activo</label>
         <button class="btn-primary" type="submit">Guardar trabajador</button>
       </form>`
