@@ -2,14 +2,19 @@ import { observeAuth } from "../firebase/auth.js";
 import { getValidatedProfile, getFriendlyAuthError, handleAuthFailure } from "./auth-session.js";
 import { buildSidebar } from "../components/sidebar.js";
 import { alertError } from "./alerts.js";
-import { listenVentas, listenInventario, listenPedidos } from "../firebase/firestore.js";
+import { listenHabitaciones, listenInventario, listenPedidos, listenVentas } from "../firebase/firestore.js";
+import { listenEstadias, listenMovimientosHotel, listenReservaciones } from "../firebase/hotel.js";
 import { formatCurrency, escapeHtml, toNumber } from "./helpers.js";
-import { esIngresoRestauranteCobrado } from "./hotel-logic.js";
+import { esIngresoRestauranteCobrado, hoyISO, resumirHabitaciones, round2 } from "./hotel-logic.js";
 
 const dashboardContent = document.getElementById("dashboard-content");
-let ventasCache = [];
+let ventasCache = null;
 let inventarioCache = [];
 let pedidosCache = [];
+let habitacionesCache = null;
+let reservacionesCache = [];
+let estadiasCache = [];
+let movimientosCache = [];
 let chartVentas = null;
 let chartProductos = null;
 let filtroActual = "hoy";
@@ -48,7 +53,7 @@ const rangeByFilter = () => {
 
 const ventasFiltradas = () => {
   const { from, to } = rangeByFilter();
-  return ventasCache.filter((venta) => {
+  return (ventasCache ?? []).filter((venta) => {
     if (!esIngresoRestauranteCobrado(venta)) return false;
     const date = parseVentaDate(venta);
     return date && date >= from && date <= to;
@@ -112,9 +117,28 @@ const renderList = (items, empty = "Sin datos") => {
     .join("")}</div>`;
 };
 
+const dinero = (valor, listo) => (listo ? formatCurrency(valor) : `<span class="gm-skeleton" style="width:7rem;height:1.6rem;display:block"></span>`);
+
+const ingresosRecepcion = () => {
+  const { from, to } = rangeByFilter();
+  const tipos = new Set(["anticipo", "abono", "pago", "liquidacion"]);
+  let recibido = 0;
+  let devuelto = 0;
+  for (const mov of movimientosCache) {
+    const fecha = parseVentaDate(mov);
+    if (!fecha || fecha < from || fecha > to) continue;
+    const monto = toNumber(mov.monto, 0);
+    if (tipos.has(mov.tipo)) recibido += monto;
+    if (mov.tipo === "reversion") devuelto += monto;
+  }
+  return round2(recibido - devuelto);
+};
+
 const renderDashboard = (profile = {}) => {
   if (!dashboardContent) return;
   const ventas = ventasFiltradas();
+  const ventasListas = Array.isArray(ventasCache);
+  const hotelListo = Array.isArray(habitacionesCache);
   const total = ventas.reduce((sum, venta) => sum + toNumber(venta.total, 0), 0);
   const subtotal = ventas.reduce((sum, venta) => sum + toNumber(venta.subtotal, 0), 0);
   const utilidad = ventas.reduce((sum, venta) => sum + toNumber(venta.subtotal, 0) - costoVenta(venta), 0);
@@ -123,35 +147,94 @@ const renderDashboard = (profile = {}) => {
   const clientes = groupByField(ventas.filter((v) => v.cliente || v.huesped), "cliente");
   const barProductos = productos.filter((p) => /cerveza|licor|vino|gaseosa|jugo|agua|energizante|coctel|bar/i.test(p.nombre));
 
+  const ahora = new Date();
+  const hora = ahora.getHours();
+  const saludo = hora < 12 ? "Buenos días" : hora < 19 ? "Buenas tardes" : "Buenas noches";
+  const hoy = hoyISO(ahora);
+  const resumen = hotelListo
+    ? resumirHabitaciones(habitacionesCache, { hoy, fecha: hoy, estadias: estadiasCache, reservaciones: reservacionesCache })
+    : null;
+  const ocupacion = resumen?.totales;
+  const recepcion = ingresosRecepcion();
+  const proximas = reservacionesCache
+    .filter((item) => ["pendiente", "confirmada"].includes(item.estado) && String(item.fechaEntrada || "") >= hoy)
+    .sort((a, b) => String(a.fechaEntrada).localeCompare(String(b.fechaEntrada)))
+    .slice(0, 5);
+  const actividad = [...(ventasCache ?? [])]
+    .filter((item) => item?.ticket)
+    .slice(0, 6);
+
   dashboardContent.className = "space-y-5";
   dashboardContent.innerHTML = `
-    <section class="rounded-3xl bg-white text-slate-800 border border-slate-200 shadow-soft p-5">
-      <div class="flex flex-wrap justify-between gap-4 items-end">
-        <div>
-          <p class="text-sm text-slate-500 uppercase tracking-widest">Dashboard profesional</p>
-          <h1 class="text-3xl font-bold">GRAN MONTANA</h1>
-          <p class="text-slate-500">Usuario: ${escapeHtml(profile.nombre ?? "")} · Rol: ${escapeHtml(profile.rol ?? "")}</p>
-        </div>
-        <div class="flex flex-wrap gap-2 items-end">
-          <select id="dash-filter" class="input-base light-input w-auto">
-            <option value="hoy">Hoy</option>
-            <option value="ayer">Ayer</option>
-            <option value="semana">Esta semana</option>
-            <option value="mes">Este mes</option>
-            <option value="anio">Este año</option>
-            <option value="personalizado">Personalizado</option>
-          </select>
-          <input id="dash-from" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
-          <input id="dash-to" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
-        </div>
+    <section class="gm-hero">
+      <div>
+        <p class="gm-kicker">Gran Montana</p>
+        <h1>${saludo}${profile.nombre ? `, ${escapeHtml(profile.nombre)}` : ""}</h1>
+        <p>${ahora.toLocaleDateString("es-GT", { weekday: "long", day: "numeric", month: "long" })} · ${escapeHtml(profile.rol || "")}</p>
+      </div>
+      <div class="flex flex-wrap gap-2 items-end">
+        <select id="dash-filter" class="input-base light-input w-auto">
+          <option value="hoy">Hoy</option>
+          <option value="ayer">Ayer</option>
+          <option value="semana">Esta semana</option>
+          <option value="mes">Este mes</option>
+          <option value="anio">Este año</option>
+          <option value="personalizado">Personalizado</option>
+        </select>
+        <input id="dash-from" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
+        <input id="dash-to" type="date" class="input-base light-input w-auto ${filtroActual === "personalizado" ? "" : "hidden"}" />
       </div>
     </section>
 
+    <nav class="gm-links" aria-label="Accesos rápidos">
+      <a href="/modules/hotel/hotel.html">Recepción</a>
+      <a href="/modules/hotel/hotel.html">Habitaciones</a>
+      <a href="/modules/caja/caja.html">Caja</a>
+      <a href="/modules/mesero/mesero.html">Restaurante</a>
+      <a href="/modules/limpieza/limpieza.html">Limpieza</a>
+      <a href="/modules/admin/admin.html#reportes">Reportes</a>
+    </nav>
+
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <article class="metric-card"><p>Disponibles</p><strong>${ocupacion ? ocupacion.disponible : "…"}</strong><span>${ocupacion ? `${ocupacion.total} habitaciones` : "Leyendo ocupación"}</span></article>
+      <article class="metric-card"><p>Ocupadas</p><strong>${ocupacion ? ocupacion.ocupada : "…"}</strong><span>En casa</span></article>
+      <article class="metric-card"><p>Reservadas</p><strong>${ocupacion ? ocupacion.reservada : "…"}</strong><span>Para hoy</span></article>
+      <article class="metric-card"><p>Limpieza</p><strong>${ocupacion ? ocupacion.limpieza : "…"}</strong><span>Fuera de venta</span></article>
+      <article class="metric-card"><p>Mantenimiento</p><strong>${ocupacion ? ocupacion.mantenimiento : "…"}</strong><span>Bloqueadas</span></article>
+    </section>
+
     <section class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-      <article class="metric-card"><p>Ventas</p><strong>${formatCurrency(total)}</strong><span>${ventas.length} tickets</span></article>
-      <article class="metric-card"><p>Subtotal</p><strong>${formatCurrency(subtotal)}</strong><span>Sin propinas</span></article>
-      <article class="metric-card"><p>Utilidad estimada</p><strong>${formatCurrency(utilidad)}</strong><span>Según costos inventario</span></article>
-      <article class="metric-card"><p>Cocina</p><strong>${avgKitchenMinutes().toFixed(1)} min</strong><span>Promedio preparación</span></article>
+      <article class="metric-card"><p>Restaurante</p><strong>${dinero(total, ventasListas)}</strong><span>${ventasListas ? `${ventas.length} tickets cobrados` : "Cargando ventas"}</span></article>
+      <article class="metric-card"><p>Recepción</p><strong>${dinero(recepcion, true)}</strong><span>Anticipos, abonos y pagos</span></article>
+      <article class="metric-card"><p>Utilidad estimada</p><strong>${dinero(utilidad, ventasListas)}</strong><span>Según costos de inventario</span></article>
+      <article class="metric-card"><p>Cocina</p><strong>${avgKitchenMinutes().toFixed(1)} min</strong><span>Promedio de preparación</span></article>
+    </section>
+
+    <section class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <article class="dashboard-card">
+        <h2>Reservaciones próximas</h2>
+        ${
+          proximas.length
+            ? proximas
+                .map(
+                  (item) => `<div class="gm-activity"><span>Hab ${escapeHtml(item.habitacionNumero || "—")} · ${escapeHtml(item.fechaEntrada || "")}</span><span>${escapeHtml(item.estado || "")}</span></div>`
+                )
+                .join("")
+            : `<p class="gm-empty">No hay reservaciones próximas.</p>`
+        }
+      </article>
+      <article class="dashboard-card">
+        <h2>Actividad reciente</h2>
+        ${
+          actividad.length
+            ? actividad
+                .map(
+                  (item) => `<div class="gm-activity"><span>${escapeHtml(item.ticket || "Ticket")} · ${escapeHtml(item.mesa || item.habitacionNumero || "")}</span><span>${formatCurrency(item.total || 0)}</span></div>`
+                )
+                .join("")
+            : `<p class="gm-empty">${ventasListas ? "Todavía no hay tickets." : "Cargando actividad…"}</p>`
+        }
+      </article>
     </section>
 
     <section class="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -169,7 +252,7 @@ const renderDashboard = (profile = {}) => {
       </article>
       <article class="dashboard-card"><h2>Bar</h2>${renderList(barProductos.slice(0, 5), "Sin ventas de bar en el periodo")}</article>
       <article class="dashboard-card"><h2>Clientes frecuentes</h2>${renderList(clientes.slice(0, 5), "Sin clientes registrados")}</article>
-      <article class="dashboard-card"><h2>Resumen anual</h2><p class="text-slate-500">El filtro “Este año” muestra ventas y utilidad anual. Cambia el selector para ver día, semana o mes.</p></article>
+      <article class="dashboard-card"><h2>Restaurante</h2><p>Subtotal del periodo: <strong>${ventasListas ? formatCurrency(subtotal) : "…"}</strong></p><p>El selector de arriba cambia el periodo de estas cifras y de los gráficos.</p></article>
     </section>
   `;
 
@@ -199,7 +282,7 @@ const renderCharts = (ventas, productos) => {
     }
     chartVentas = new window.Chart(ventasCtx, {
       type: "line",
-      data: { labels: [...dias.keys()], datasets: [{ label: "Ventas", data: [...dias.values()], borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,.12)", tension: 0.35, fill: true }] },
+      data: { labels: [...dias.keys()], datasets: [{ label: "Ventas", data: [...dias.values()], borderColor: "#172b2a", backgroundColor: "rgba(198,163,106,.25)", tension: 0.35, fill: true }] },
       options: { plugins: { legend: { display: false } }, responsive: true }
     });
   }
@@ -208,7 +291,7 @@ const renderCharts = (ventas, productos) => {
     const top = productos.slice(0, 6);
     chartProductos = new window.Chart(productosCtx, {
       type: "bar",
-      data: { labels: top.map((p) => p.nombre), datasets: [{ label: "Cantidad", data: top.map((p) => p.cantidad), backgroundColor: "#16a34a" }] },
+      data: { labels: top.map((p) => p.nombre), datasets: [{ label: "Cantidad", data: top.map((p) => p.cantidad), backgroundColor: "#c6a36a" }] },
       options: { plugins: { legend: { display: false } }, responsive: true }
     });
   }
@@ -225,6 +308,22 @@ const startDashboardListeners = (profile) => {
   });
   listenPedidos((items) => {
     pedidosCache = items.filter(Boolean);
+    renderDashboard(profile);
+  });
+  listenHabitaciones((items) => {
+    habitacionesCache = items.filter(Boolean);
+    renderDashboard(profile);
+  });
+  listenReservaciones((items) => {
+    reservacionesCache = items.filter(Boolean);
+    renderDashboard(profile);
+  });
+  listenEstadias((items) => {
+    estadiasCache = items.filter(Boolean);
+    renderDashboard(profile);
+  });
+  listenMovimientosHotel((items) => {
+    movimientosCache = items.filter(Boolean);
     renderDashboard(profile);
   });
 };

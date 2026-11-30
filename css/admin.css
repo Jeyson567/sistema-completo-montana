@@ -1,6 +1,14 @@
+.admin-tab {
+  background: transparent;
+  border: 1px solid #e3dac8;
+  color: #172b2a;
+  border-radius: 999px;
+}
+
 .admin-tab.active {
-  background: var(--gm-blue, rgb(37 99 235));
-  color: white;
+  background: #172b2a;
+  color: #f3efe6;
+  border-color: #172b2a;
 }
 
 .admin-panel {

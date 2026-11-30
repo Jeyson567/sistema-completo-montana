@@ -1,6 +1,13 @@
 ﻿.kitchen-card {
   animation: kitchenIn 0.35s ease;
+  background: #fff;
+  color: #292b2a;
+  border-color: #e3dac8 !important;
+  border-radius: 1.2rem;
 }
+
+.kitchen-tab { background: #e7e1d4; color: #172b2a; }
+.kitchen-tab-active, .kitchen-tab.bg-orange-600 { background: #172b2a !important; color: #f3efe6 !important; }
 
 .kitchen-tab {
   transition: background 0.15s ease, color 0.15s ease;

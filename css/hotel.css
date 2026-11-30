@@ -12,43 +12,82 @@
 
 .hotel-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 0.8rem;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.9rem;
 }
 
 .room-card {
-  border-radius: 1rem;
-  padding: 1rem;
-  border: 2px solid transparent;
+  border-radius: 1.2rem;
+  padding: 1.05rem 1.05rem 0.95rem;
+  border: 1px solid #e3dac8;
   background: white;
   text-align: left;
-  min-height: 148px;
+  min-height: 168px;
+  color: #292b2a;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  position: relative;
+  transition: transform 0.18s ease, border-color 0.18s ease;
 }
 
-.room-card strong {
+.room-card:hover { transform: translateY(-2px); border-color: #c6a36a; }
+
+.room-card strong, .room-number {
   display: block;
-  font-size: 1.25rem;
+  font-size: 2rem;
+  line-height: 1;
+  color: #172b2a;
 }
 
-.room-disponible { background: #dcfce7; border-color: #16a34a; }
-.room-ocupada { background: #fee2e2; border-color: #dc2626; }
-.room-reservada { background: #fef9c3; border-color: #ca8a04; }
-.room-limpieza { background: #dbeafe; border-color: #2563eb; }
-.room-mantenimiento { background: #e5e7eb; border-color: #6b7280; }
+.room-status {
+  align-self: flex-start;
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 0.2rem 0.5rem;
+}
+
+.room-type, .room-meta { color: #5e675f; font-size: 0.88rem; }
+
+.room-disponible { background: #f4faf6; }
+.room-disponible .room-status { background: #2f6b4f; color: #f3efe6; }
+.room-ocupada { background: #fdf6f5; }
+.room-ocupada .room-status { background: #8f3d3a; color: white; }
+.room-reservada { background: #fbf8f1; }
+.room-reservada .room-status { background: #c6a36a; color: #172b2a; }
+.room-limpieza { background: #f4f7fb; }
+.room-limpieza .room-status { background: #355c86; color: white; }
+.room-mantenimiento { background: #f4f3f1; }
+.room-mantenimiento .room-status { background: #6d716d; color: white; }
 
 .hotel-table {
   width: 100%;
   border-collapse: collapse;
   background: white;
+  border-radius: 1rem;
+  overflow: hidden;
 }
 
 .hotel-table th,
 .hotel-table td {
-  padding: 0.7rem;
-  border-bottom: 1px solid #e2e8f0;
+  padding: 0.75rem 0.8rem;
+  border-bottom: 1px solid #e3dac8;
   text-align: left;
   vertical-align: top;
 }
+
+.hotel-table th {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #5e675f;
+  background: #f7f4ee;
+}
+
+.hotel-table tbody tr:hover { background: rgba(198, 163, 106, 0.08); }
 
 .hotel-form {
   display: grid;

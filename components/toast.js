@@ -11,13 +11,10 @@ const ensureToastRoot = () => {
 
 export const showToast = (message, type = "info") => {
   const root = ensureToastRoot();
-  const colors = {
-    info: "bg-blue-600",
-    success: "bg-green-600",
-    error: "bg-red-600"
-  };
+  const tones = { info: "gm-toast-info", success: "gm-toast-success", error: "gm-toast-error" };
   const node = document.createElement("div");
-  node.className = `${colors[type] ?? colors.info} text-white px-4 py-3 rounded-lg shadow-lg text-sm max-w-sm`;
+  node.className = `gm-toast ${tones[type] ?? tones.info}`;
+  node.setAttribute("role", type === "error" ? "alert" : "status");
   node.textContent = message;
   root.appendChild(node);
   setTimeout(() => node.remove(), 4500);

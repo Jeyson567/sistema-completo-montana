@@ -132,7 +132,7 @@ const renderTablero = () => {
     <div class="flex flex-wrap gap-2 mb-4">
       <input id="buscar-hab" class="input-base max-w-xs" placeholder="Buscar habitación" value="${escapeHtml(state.busqueda)}" />
       ${["todas", "disponible", "ocupada", "reservada", "limpieza", "mantenimiento"]
-        .map((item) => `<button type="button" class="${filtro === item ? "btn-primary" : "btn-secondary"}" data-filtro="${item}">${item}</button>`)
+        .map((item) => `<button type="button" class="${filtro === item ? "btn-primary" : "btn-secondary"}" data-filtro="${item}">${{ todas: "Todas", disponible: "Disponibles", ocupada: "Ocupadas", reservada: "Reservadas", limpieza: "Limpieza", mantenimiento: "Mantenimiento" }[item]}</button>`)
         .join("")}
     </div>
     <div class="hotel-grid">
@@ -142,14 +142,15 @@ const renderTablero = () => {
           const estadia = item.estadiaActivaId ? estadiaPorId(item.estadiaActivaId) : null;
           const aviso = estado === "ocupada" && !estadia ? "<p>Sin estadía abierta</p>" : "";
           return `<button type="button" class="room-card room-${estado}" data-abrir-hab="${item.id}">
-            <strong>${escapeHtml(item.numero || "—")}</strong>
-            <span>${escapeHtml(item.tipo || "Sin tipo")} · ${escapeHtml(estado)}</span>
+            <span class="room-status">${escapeHtml(estado)}</span>
+            <strong class="room-number">${escapeHtml(item.numero || "—")}</strong>
+            <span class="room-type">${escapeHtml(item.tipo || "Sin tipo")}</span>
+            <span class="room-meta">${item.capacidad ? `${escapeHtml(String(item.capacidad))} huéspedes · ` : ""}${item.tarifa ? formatCurrency(item.tarifa) : "Sin tarifa"}</span>
             <p>${escapeHtml(estadia?.clienteNombre || (estado === "ocupada" ? item.huesped || "Huésped sin expediente" : ""))}</p>
             ${aviso}
-            <p>${item.tarifa ? formatCurrency(item.tarifa) : "Sin tarifa base"}</p>
           </button>`;
         })
-        .join("") || "<p>No hay habitaciones para ese filtro.</p>"}
+        .join("") || `<p class="gm-empty">No hay habitaciones para ese filtro.</p>`}
     </div>
   `;
 };
