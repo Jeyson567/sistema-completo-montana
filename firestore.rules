@@ -5,88 +5,640 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function perfil() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
     function rolUsuario() {
-      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol;
+      return perfil().rol;
+    }
+
+    function sesionActiva() {
+      return auth() && perfil().activo == true;
     }
 
     function esAdmin() {
-      return auth() && rolUsuario() == "admin";
+      return sesionActiva() && rolUsuario() == "admin";
     }
 
     function esMesero() {
-      return auth() && rolUsuario() == "mesero";
+      return sesionActiva() && rolUsuario() == "mesero";
     }
 
     function esCocina() {
-      return auth() && rolUsuario() == "cocina";
+      return sesionActiva() && rolUsuario() == "cocina";
     }
 
     function esCaja() {
-      return auth() && rolUsuario() == "caja";
+      return sesionActiva() && rolUsuario() == "caja";
+    }
+
+    function esLimpieza() {
+      return sesionActiva() && rolUsuario() == "limpieza";
+    }
+
+    function recepcion() {
+      return esAdmin() || esCaja();
+    }
+
+    function personalOperativo() {
+      return esAdmin() || esCaja() || esMesero() || esCocina();
+    }
+
+    function montoPositivo(valor) {
+      return valor is number && valor > 0;
+    }
+
+    function saldoCuadra(data) {
+      return math.abs(data.saldoPendiente - (data.totalCargos - data.totalCreditos - data.totalPagado)) < 0.02
+        && data.totalCargos >= -0.001
+        && data.totalCreditos >= -0.001
+        && data.totalPagado >= -0.001;
+    }
+
+    function ventaPath(id) {
+      return /databases/$(database)/documents/ventas/$(id);
+    }
+
+    function estadiaPath(id) {
+      return /databases/$(database)/documents/estadias/$(id);
+    }
+
+    function movimientoPath(id) {
+      return /databases/$(database)/documents/movimientos_hotel/$(id);
+    }
+
+    function reservacionPath(id) {
+      return /databases/$(database)/documents/reservaciones/$(id);
+    }
+
+    function ventaRestaurante() {
+      return request.resource.data.estado == "pagado"
+        && request.resource.data.total is number
+        && request.resource.data.total >= 0
+        && request.resource.data.get("estadiaId", "") == "";
+    }
+
+    function ventaHotelNueva(ventaId) {
+      let eid = request.resource.data.estadiaId;
+      return request.resource.data.estado == "abierto"
+        && montoPositivo(request.resource.data.total)
+        && eid is string
+        && eid.size() > 0
+        && request.resource.data.get("tipoConsumo", "") != "hospedaje"
+        && exists(estadiaPath(eid))
+        && get(estadiaPath(eid)).data.estado == "abierta"
+        && getAfter(estadiaPath(eid)).data.ultimoCargoId == ventaId
+        && math.abs(getAfter(estadiaPath(eid)).data.totalCargos - get(estadiaPath(eid)).data.totalCargos - request.resource.data.total) < 0.02;
+    }
+
+    function ventaCheckIn(ventaId) {
+      let eid = request.resource.data.estadiaId;
+      return request.resource.data.estado == "abierto"
+        && request.resource.data.total is number
+        && request.resource.data.total >= 0
+        && ventaId == "hos_" + eid
+        && !exists(estadiaPath(eid))
+        && existsAfter(estadiaPath(eid))
+        && getAfter(estadiaPath(eid)).data.estado == "abierta"
+        && math.abs(getAfter(estadiaPath(eid)).data.totalCargos - request.resource.data.total) < 0.02;
+    }
+
+    function ventaAjuste(ventaId) {
+      let eid = request.resource.data.estadiaId;
+      return request.resource.data.estado == "abierto"
+        && montoPositivo(request.resource.data.total)
+        && ventaId == "adj_" + eid
+        && exists(estadiaPath(eid))
+        && get(estadiaPath(eid)).data.estado == "abierta"
+        && getAfter(estadiaPath(eid)).data.estado == "cerrada"
+        && math.abs(getAfter(estadiaPath(eid)).data.totalCargos - get(estadiaPath(eid)).data.totalCargos - request.resource.data.total) < 0.02;
+    }
+
+    function cerrarTicket() {
+      return resource.data.estado == "abierto"
+        && request.resource.data.estado == "cerrado"
+        && request.resource.data.total == resource.data.total
+        && request.resource.data.get("estadiaId", "") == resource.data.get("estadiaId", "")
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["estado", "fechaCierreTicket"]);
+    }
+
+    function anularVentaHotel(ventaId) {
+      let eid = resource.data.get("estadiaId", "");
+      return eid is string
+        && eid.size() > 0
+        && resource.data.estado in ["abierto", "cerrado", "cargado_habitacion"]
+        && request.resource.data.estado == "anulado"
+        && request.resource.data.total == resource.data.total
+        && get(estadiaPath(eid)).data.estado == "abierta"
+        && getAfter(estadiaPath(eid)).data.ventaAnuladaId == ventaId
+        && math.abs(get(estadiaPath(eid)).data.totalCargos - getAfter(estadiaPath(eid)).data.totalCargos - resource.data.total) < 0.02;
+    }
+
+    function anularVentaRestaurante() {
+      return resource.data.get("estadiaId", "") == ""
+        && resource.data.estado in ["pagado", "cargado_habitacion"]
+        && request.resource.data.estado == "reembolsado"
+        && request.resource.data.total == resource.data.total;
+    }
+
+    function cargoEstadia(estadiaId) {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let ventaId = despues.get("ultimoCargoId", "");
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.clienteId == antes.clienteId
+        && despues.habitacionId == antes.habitacionId
+        && despues.totalPagado == antes.totalPagado
+        && despues.totalCreditos == antes.totalCreditos
+        && despues.totalCargos > antes.totalCargos
+        && saldoCuadra(despues)
+        && ventaId is string
+        && ventaId.size() > 0
+        && !exists(ventaPath(ventaId))
+        && existsAfter(ventaPath(ventaId))
+        && getAfter(ventaPath(ventaId)).data.estadiaId == estadiaId
+        && getAfter(ventaPath(ventaId)).data.estado == "abierto"
+        && math.abs(despues.totalCargos - antes.totalCargos - getAfter(ventaPath(ventaId)).data.total) < 0.02;
+    }
+
+    function pagoEstadia(estadiaId) {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let movId = despues.get("ultimoMovimientoId", "");
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.clienteId == antes.clienteId
+        && despues.totalCargos == antes.totalCargos
+        && despues.totalCreditos == antes.totalCreditos
+        && despues.totalPagado > antes.totalPagado
+        && saldoCuadra(despues)
+        && movId is string
+        && movId.size() > 0
+        && !exists(movimientoPath(movId))
+        && getAfter(movimientoPath(movId)).data.tipo in ["anticipo", "abono", "pago", "liquidacion"]
+        && getAfter(movimientoPath(movId)).data.usuarioId == request.auth.uid
+        && getAfter(movimientoPath(movId)).data.estadiaId == estadiaId
+        && math.abs(despues.totalPagado - antes.totalPagado - getAfter(movimientoPath(movId)).data.monto) < 0.02
+        && montoPositivo(getAfter(movimientoPath(movId)).data.monto);
+    }
+
+    function creditoEstadia(estadiaId) {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let movId = despues.get("ultimoMovimientoId", "");
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.totalCargos == antes.totalCargos
+        && despues.totalPagado == antes.totalPagado
+        && despues.totalCreditos > antes.totalCreditos
+        && saldoCuadra(despues)
+        && movId is string
+        && movId.size() > 0
+        && !exists(movimientoPath(movId))
+        && getAfter(movimientoPath(movId)).data.tipo == "ajuste_credito"
+        && getAfter(movimientoPath(movId)).data.usuarioId == request.auth.uid
+        && getAfter(movimientoPath(movId)).data.estadiaId == estadiaId
+        && math.abs(despues.totalCreditos - antes.totalCreditos - getAfter(movimientoPath(movId)).data.monto) < 0.02
+        && montoPositivo(getAfter(movimientoPath(movId)).data.monto);
+    }
+
+    function reversionEstadia(estadiaId) {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let movId = despues.get("ultimoMovimientoId", "");
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.totalCargos == antes.totalCargos
+        && saldoCuadra(despues)
+        && movId is string
+        && movId.size() > 0
+        && !exists(movimientoPath(movId))
+        && getAfter(movimientoPath(movId)).data.tipo == "reversion"
+        && getAfter(movimientoPath(movId)).data.usuarioId == request.auth.uid
+        && getAfter(movimientoPath(movId)).data.estadiaId == estadiaId
+        && montoPositivo(getAfter(movimientoPath(movId)).data.monto)
+        && exists(movimientoPath(getAfter(movimientoPath(movId)).data.movimientoOriginalId))
+        && math.abs(get(movimientoPath(getAfter(movimientoPath(movId)).data.movimientoOriginalId)).data.monto - getAfter(movimientoPath(movId)).data.monto) < 0.02
+        && get(movimientoPath(getAfter(movimientoPath(movId)).data.movimientoOriginalId)).data.tipo != "reversion"
+        && (
+          (get(movimientoPath(getAfter(movimientoPath(movId)).data.movimientoOriginalId)).data.tipo == "ajuste_credito"
+            && math.abs(antes.totalCreditos - despues.totalCreditos - getAfter(movimientoPath(movId)).data.monto) < 0.02
+            && despues.totalPagado == antes.totalPagado)
+          || (get(movimientoPath(getAfter(movimientoPath(movId)).data.movimientoOriginalId)).data.tipo != "ajuste_credito"
+            && math.abs(antes.totalPagado - despues.totalPagado - getAfter(movimientoPath(movId)).data.monto) < 0.02
+            && despues.totalCreditos == antes.totalCreditos)
+        );
+    }
+
+    function anulacionEstadia() {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let ventaId = despues.get("ventaAnuladaId", "");
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.clienteId == antes.clienteId
+        && despues.totalPagado == antes.totalPagado
+        && despues.totalCreditos == antes.totalCreditos
+        && antes.totalCargos > despues.totalCargos
+        && saldoCuadra(despues)
+        && ventaId is string
+        && ventaId.size() > 0
+        && getAfter(ventaPath(ventaId)).data.estado == "anulado"
+        && math.abs(antes.totalCargos - despues.totalCargos - get(ventaPath(ventaId)).data.total) < 0.02;
+    }
+
+    function cierreEstadia(estadiaId) {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let cargosOk = math.abs(despues.totalCargos - antes.totalCargos) < 0.02
+        || (existsAfter(ventaPath("adj_" + estadiaId))
+          && math.abs(despues.totalCargos - antes.totalCargos - getAfter(ventaPath("adj_" + estadiaId)).data.total) < 0.02);
+      let creditosOk = math.abs(despues.totalCreditos - antes.totalCreditos) < 0.02
+        || (existsAfter(movimientoPath("cred_" + estadiaId))
+          && getAfter(movimientoPath("cred_" + estadiaId)).data.tipo == "ajuste_credito"
+          && math.abs(despues.totalCreditos - antes.totalCreditos - getAfter(movimientoPath("cred_" + estadiaId)).data.monto) < 0.02);
+      let pagosOk = math.abs(despues.totalPagado - antes.totalPagado) < 0.02
+        || (existsAfter(movimientoPath("liq_" + estadiaId))
+          && getAfter(movimientoPath("liq_" + estadiaId)).data.tipo == "liquidacion"
+          && montoPositivo(getAfter(movimientoPath("liq_" + estadiaId)).data.monto)
+          && math.abs(despues.totalPagado - antes.totalPagado - getAfter(movimientoPath("liq_" + estadiaId)).data.monto) < 0.02);
+      let saldoOk = despues.saldoPendiente <= 0.02
+        || (esAdmin()
+          && despues.cierreConSaldoAutorizado == true
+          && despues.motivoCierreSaldo is string
+          && despues.motivoCierreSaldo.size() >= 3
+          && despues.cerradoPorUid == request.auth.uid);
+      return antes.estado == "abierta"
+        && despues.estado == "cerrada"
+        && despues.cuentaEstado == "cerrada"
+        && despues.clienteId == antes.clienteId
+        && despues.habitacionId == antes.habitacionId
+        && saldoCuadra(despues)
+        && cargosOk
+        && creditosOk
+        && pagosOk
+        && saldoOk;
+    }
+
+    function incrementaUltimoTicket() {
+      return request.resource.data.ultimoTicket is number
+        && resource.data.ultimoTicket is number
+        && request.resource.data.ultimoTicket == resource.data.ultimoTicket + 1
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["ultimoTicket"]);
+    }
+
+    function incrementaUltimo() {
+      return request.resource.data.ultimo is number
+        && resource.data.ultimo is number
+        && request.resource.data.ultimo == resource.data.ultimo + 1
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["ultimo"]);
+    }
+
+    function conservaEstadiaAbierta() {
+      let activa = resource.data.get("estadiaActivaId", "");
+      return !(activa is string && activa.size() > 0 && exists(estadiaPath(activa)) && get(estadiaPath(activa)).data.estado == "abierta")
+        || (request.resource.data.get("estadiaActivaId", "") == activa && request.resource.data.estado == "ocupada")
+        || getAfter(estadiaPath(activa)).data.estado == "cerrada";
+    }
+
+    function soloDisponibleSiLimpiezaTerminada() {
+      let tareaId = request.resource.data.get("limpiezaTareaId", resource.data.get("limpiezaTareaId", ""));
+      return !(resource.data.estado == "limpieza" && request.resource.data.estado == "disponible")
+        || (tareaId is string
+          && tareaId.size() > 0
+          && existsAfter(/databases/$(database)/documents/limpieza_habitaciones/$(tareaId))
+          && getAfter(/databases/$(database)/documents/limpieza_habitaciones/$(tareaId)).data.estado == "terminada");
+    }
+
+    function avanceLimpieza() {
+      let antes = resource.data.estado;
+      let despues = request.resource.data.estado;
+      return despues == antes
+        || (antes in ["pendiente", "requiere_nueva_limpieza"] && despues == "asignada")
+        || (antes in ["pendiente", "asignada", "requiere_nueva_limpieza"] && despues == "en_proceso")
+        || (antes == "en_proceso" && despues == "en_revision")
+        || (antes == "en_revision" && despues == "terminada")
+        || (antes == "en_revision" && despues == "requiere_nueva_limpieza");
     }
 
     match /usuarios/{uid} {
       allow read: if auth() && (request.auth.uid == uid || esAdmin());
-      allow create, update, delete: if esAdmin();
+      allow create, update: if esAdmin()
+        && request.resource.data.rol in ["admin", "mesero", "cocina", "caja", "limpieza"]
+        && request.resource.data.activo is bool;
+      allow delete: if esAdmin();
     }
 
     match /mesas/{docId} {
-      allow read: if auth();
-      allow create, update, delete: if esAdmin();
-      allow update: if esMesero() || esCaja();
+      allow read: if sesionActiva();
+      allow create, delete: if esAdmin();
+      allow update: if esAdmin() || esMesero() || esCaja();
     }
 
     match /pedidos/{docId} {
-      allow read: if auth();
+      allow read: if sesionActiva();
       allow create, update: if esAdmin() || esMesero() || esCocina() || esCaja();
       allow delete: if esAdmin();
     }
 
-    match /ventas/{docId} {
+    match /ventas/{ventaId} {
       allow read: if esAdmin() || esCaja() || esMesero();
-      allow create, update: if esAdmin() || esCaja() || esMesero();
-      allow delete: if esAdmin();
+      allow create: if (esAdmin() || esCaja() || esMesero())
+        && (ventaRestaurante() || ventaHotelNueva(ventaId) || ((esAdmin() || esCaja()) && (ventaCheckIn(ventaId) || ventaAjuste(ventaId))));
+      allow update: if recepcion() && (cerrarTicket() || anularVentaHotel(ventaId) || anularVentaRestaurante());
+      allow delete: if false;
     }
 
     match /cierres_caja/{docId} {
       allow read, write: if esAdmin() || esCaja();
     }
 
+    function ingresoInicialValido(docId) {
+      let stock = request.resource.data.stock;
+      let movId = request.resource.data.get("ultimoMovimientoId", "");
+      let mov = /databases/$(database)/documents/movimientos_inventario/$(movId);
+      return request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && stock is number
+        && stock >= 0
+        && (
+          (stock == 0 && movId == "")
+          || (stock > 0
+            && movId == "ini_" + docId
+            && existsAfter(mov)
+            && getAfter(mov).data.tipoMovimiento == "entrada"
+            && getAfter(mov).data.usuarioId == request.auth.uid
+            && getAfter(mov).data.inventarioId == docId
+            && getAfter(mov).data.cantidad == stock
+            && getAfter(mov).data.stockAnterior == 0
+            && getAfter(mov).data.stockNuevo == stock
+            && getAfter(mov).data.get("ventaId", "") == ""
+            && getAfter(mov).data.motivo is string
+            && getAfter(mov).data.motivo.size() >= 3)
+        );
+    }
+
+    function cambioStockValido(docId) {
+      let movId = request.resource.data.ultimoMovimientoId;
+      let movPath = /databases/$(database)/documents/movimientos_inventario/$(movId);
+      let mov = getAfter(movPath).data;
+      let antes = resource.data.stock;
+      let despues = request.resource.data.stock;
+      let ventaId = mov.get("ventaId", "");
+      let venta = ventaPath(ventaId);
+      return (esAdmin() || esCaja() || esMesero())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["stock", "ultimoMovimientoId"])
+        && movId is string
+        && movId.size() > 0
+        && antes is number
+        && despues is number
+        && despues >= 0
+        && mov.inventarioId == docId
+        && mov.usuarioId == request.auth.uid
+        && mov.cantidad is number
+        && mov.cantidad > 0
+        && mov.stockAnterior == antes
+        && mov.stockNuevo == despues
+        && (
+          (mov.tipoMovimiento == "venta"
+            && despues == antes - mov.cantidad
+            && ventaId is string
+            && ventaId.size() > 0
+            && !exists(venta)
+            && getAfter(venta).data.inventarioAplicado == true
+            && getAfter(venta).data.inventarioCantidades[docId] == mov.cantidad)
+          || (mov.tipoMovimiento == "reembolso"
+            && despues == antes + mov.cantidad
+            && ventaId is string
+            && ventaId.size() > 0
+            && get(venta).data.get("inventarioRevertido", false) != true
+            && getAfter(venta).data.inventarioRevertido == true
+            && (
+              get(venta).data.get("inventarioCantidades", {}).get(docId, -1) == mov.cantidad
+              || !get(venta).data.keys().hasAny(["inventarioCantidades"])
+            ))
+          || (esAdmin()
+            && mov.tipoMovimiento == "entrada"
+            && despues == antes + mov.cantidad
+            && ventaId == ""
+            && mov.motivo is string
+            && mov.motivo.size() >= 3)
+          || (esAdmin()
+            && mov.tipoMovimiento == "salida"
+            && despues == antes - mov.cantidad
+            && ventaId == ""
+            && mov.motivo is string
+            && mov.motivo.size() >= 3)
+        );
+    }
+
     match /inventario/{docId} {
-      allow read: if auth();
-      allow create, delete: if esAdmin();
-      allow update: if esAdmin() || esMesero() || esCaja();
+      allow read: if sesionActiva();
+      allow create: if esAdmin() && ingresoInicialValido(docId);
+      allow update: if (esAdmin()
+          && request.resource.data.stock == resource.data.stock
+          && request.resource.data.get("ultimoMovimientoId", "") == resource.data.get("ultimoMovimientoId", ""))
+        || cambioStockValido(docId);
+      allow delete: if esAdmin();
     }
 
     match /habitaciones/{docId} {
       allow read: if esAdmin() || esCaja() || esMesero();
-      allow create, delete: if esAdmin() || esCaja();
-      allow update: if esAdmin() || esCaja() || esMesero();
+      allow create: if recepcion();
+      allow update: if recepcion() && conservaEstadiaAbierta() && soloDisponibleSiLimpiezaTerminada();
+      allow delete: if esAdmin();
     }
 
     match /movimientos_inventario/{docId} {
       allow read: if esAdmin() || esCaja();
-      allow create: if esAdmin() || esCaja() || esMesero();
-      allow update, delete: if esAdmin();
+      allow create: if (esAdmin() || esCaja() || esMesero())
+        && request.resource.data.usuarioId == request.auth.uid
+        && request.resource.data.inventarioId is string
+        && request.resource.data.inventarioId.size() > 0
+        && request.resource.data.cantidad is number
+        && request.resource.data.cantidad > 0
+        && request.resource.data.stockAnterior is number
+        && request.resource.data.stockNuevo is number
+        && request.resource.data.stockNuevo >= 0
+        && request.resource.data.tipoMovimiento in ["venta", "reembolso", "entrada", "salida"]
+        && (
+          (request.resource.data.tipoMovimiento == "venta"
+            && request.resource.data.stockNuevo == request.resource.data.stockAnterior - request.resource.data.cantidad
+            && request.resource.data.ventaId is string
+            && request.resource.data.ventaId.size() > 0)
+          || (request.resource.data.tipoMovimiento == "reembolso"
+            && request.resource.data.stockNuevo == request.resource.data.stockAnterior + request.resource.data.cantidad
+            && request.resource.data.ventaId is string
+            && request.resource.data.ventaId.size() > 0)
+          || (esAdmin()
+            && request.resource.data.get("ventaId", "") == ""
+            && request.resource.data.motivo is string
+            && request.resource.data.motivo.size() >= 3
+            && (
+              (request.resource.data.tipoMovimiento == "entrada"
+                && request.resource.data.stockNuevo == request.resource.data.stockAnterior + request.resource.data.cantidad)
+              || (request.resource.data.tipoMovimiento == "salida"
+                && request.resource.data.stockNuevo == request.resource.data.stockAnterior - request.resource.data.cantidad)
+            ))
+        );
+      allow update, delete: if false;
     }
 
     match /productos/{docId} {
-      allow read: if auth();
+      allow read: if sesionActiva();
       allow write: if esAdmin();
     }
 
     match /categorias/{docId} {
-      allow read: if auth();
+      allow read: if sesionActiva();
       allow write: if esAdmin();
     }
 
     match /configuracion/{docId} {
-      allow read: if auth();
-      allow write: if esAdmin() || esCaja() || esMesero();
+      allow read: if (docId == "limpieza" && (recepcion() || esLimpieza()))
+        || (docId != "limpieza" && (recepcion() || esMesero() || esCocina()));
+      allow create: if (docId == "tickets" && (recepcion() || esMesero()) && request.resource.data.ultimoTicket == 1)
+        || (docId in ["estadias", "reservaciones"] && recepcion() && request.resource.data.ultimo == 1)
+        || (docId == "hotel" && esAdmin())
+        || (docId == "limpieza" && esAdmin());
+      allow update: if (docId == "tickets" && (recepcion() || esMesero()) && incrementaUltimoTicket())
+        || (docId in ["estadias", "reservaciones"] && recepcion() && incrementaUltimo())
+        || (docId == "hotel" && esAdmin())
+        || (docId == "limpieza" && esAdmin());
+      allow delete: if false;
     }
 
     match /notificaciones/{docId} {
-      allow read, write: if auth();
+      allow read, create: if personalOperativo();
+      allow update, delete: if esAdmin();
+    }
+
+    match /clientes/{docId} {
+      allow read: if recepcion();
+      allow create, update: if recepcion() && request.resource.data.nombre is string && request.resource.data.nombre.size() > 0;
+      allow delete: if false;
+    }
+
+    match /indices_documentos/{docId} {
+      allow read: if recepcion();
+      allow create: if recepcion()
+        && request.resource.data.clienteId is string
+        && request.resource.data.clienteId.size() > 0
+        && request.resource.data.tipo in ["dpi", "pasaporte", "nit"];
+      allow update, delete: if false;
+    }
+
+    match /estadias/{estadiaId} {
+      allow read: if recepcion() || esMesero();
+      allow create: if recepcion()
+        && request.resource.data.estado == "abierta"
+        && request.resource.data.clienteId is string
+        && request.resource.data.habitacionId is string
+        && saldoCuadra(request.resource.data)
+        && existsAfter(ventaPath("hos_" + estadiaId))
+        && math.abs(request.resource.data.totalCargos - getAfter(ventaPath("hos_" + estadiaId)).data.total) < 0.02
+        && math.abs(request.resource.data.totalPagado - (
+          (existsAfter(movimientoPath("ant_" + estadiaId)) ? getAfter(movimientoPath("ant_" + estadiaId)).data.monto : 0)
+          + request.resource.data.get("anticipoReservacionMonto", 0)
+        )) < 0.02;
+      allow update: if resource.data.estado == "abierta" && (
+        (recepcion() && (pagoEstadia(estadiaId) || creditoEstadia(estadiaId) || reversionEstadia(estadiaId) || anulacionEstadia() || cierreEstadia(estadiaId) || cargoEstadia(estadiaId)))
+        || (esMesero() && cargoEstadia(estadiaId) && getAfter(ventaPath(request.resource.data.ultimoCargoId)).data.get("tipoConsumo", "") != "hospedaje")
+      );
+      allow delete: if false;
+    }
+
+    match /reservaciones/{docId} {
+      allow read: if recepcion();
+      allow create: if recepcion()
+        && request.resource.data.estado in ["pendiente", "confirmada"]
+        && request.resource.data.clienteId is string
+        && request.resource.data.habitacionId is string
+        && request.resource.data.anticipoMonto is number
+        && request.resource.data.anticipoMonto >= 0
+        && (
+          request.resource.data.anticipoMonto == 0
+          || (existsAfter(movimientoPath("antres_" + docId))
+            && math.abs(getAfter(movimientoPath("antres_" + docId)).data.monto - request.resource.data.anticipoMonto) < 0.02)
+        );
+      allow update: if recepcion()
+        && resource.data.estado in ["pendiente", "confirmada"]
+        && request.resource.data.habitacionId == resource.data.habitacionId
+        && request.resource.data.clienteId == resource.data.clienteId
+        && request.resource.data.anticipoMonto == resource.data.anticipoMonto
+        && (
+          (request.resource.data.estado == "convertida" && request.resource.data.estadiaId is string)
+          || (request.resource.data.estado in ["pendiente", "confirmada"]
+            && request.resource.data.get("anticipoMovimientoId", "") == resource.data.get("anticipoMovimientoId", "")
+            && request.resource.data.get("anticipoReversionId", "") == resource.data.get("anticipoReversionId", ""))
+          || (request.resource.data.estado in ["cancelada", "no_presentada"]
+            && resource.data.get("anticipoMovimientoId", "") == "")
+          || (request.resource.data.estado in ["cancelada", "no_presentada"]
+            && resource.data.get("anticipoMovimientoId", "") != ""
+            && resource.data.get("anticipoAplicadoA", "") == ""
+            && existsAfter(movimientoPath("revres_" + docId))
+            && getAfter(movimientoPath("revres_" + docId)).data.tipo == "reversion")
+        );
+      allow delete: if false;
+    }
+
+    match /movimientos_hotel/{movimientoId} {
+      allow read: if recepcion();
+      allow create: if recepcion()
+        && montoPositivo(request.resource.data.monto)
+        && request.resource.data.usuarioId == request.auth.uid
+        && request.resource.data.tipo in ["anticipo", "abono", "pago", "liquidacion", "ajuste_credito", "reversion"]
+        && (
+          (request.resource.data.estadiaId is string
+            && request.resource.data.estadiaId.size() > 0
+            && (
+              getAfter(estadiaPath(request.resource.data.estadiaId)).data.get("ultimoMovimientoId", "") == movimientoId
+              || movimientoId == "ant_" + request.resource.data.estadiaId
+              || movimientoId == "liq_" + request.resource.data.estadiaId
+              || movimientoId == "cred_" + request.resource.data.estadiaId
+            ))
+          || (request.resource.data.get("estadiaId", "") == ""
+            && request.resource.data.reservacionId is string
+            && (
+              (movimientoId == "antres_" + request.resource.data.reservacionId
+                && existsAfter(reservacionPath(request.resource.data.reservacionId))
+                && getAfter(reservacionPath(request.resource.data.reservacionId)).data.anticipoMovimientoId == movimientoId)
+              || (movimientoId == "revres_" + request.resource.data.reservacionId
+                && exists(reservacionPath(request.resource.data.reservacionId))
+                && getAfter(reservacionPath(request.resource.data.reservacionId)).data.anticipoReversionId == movimientoId)
+            ))
+        );
+      allow update, delete: if false;
+    }
+
+    match /limpieza_habitaciones/{docId} {
+      allow read: if recepcion() || (esLimpieza() && resource.data.responsableUsuarioId == request.auth.uid);
+      allow create: if recepcion()
+        && request.resource.data.estado == "pendiente"
+        && request.resource.data.habitacionId is string
+        && request.resource.data.estadiaId is string;
+      allow update: if (recepcion() && avanceLimpieza())
+        || (esLimpieza()
+          && resource.data.responsableUsuarioId == request.auth.uid
+          && request.resource.data.habitacionId == resource.data.habitacionId
+          && request.resource.data.estadiaId == resource.data.estadiaId
+          && request.resource.data.responsableUsuarioId == resource.data.responsableUsuarioId
+          && (
+            (resource.data.estado in ["pendiente", "asignada", "requiere_nueva_limpieza"] && request.resource.data.estado == "en_proceso")
+            || (resource.data.estado == "en_proceso" && request.resource.data.estado == "en_revision")
+          ));
+      allow delete: if false;
+    }
+
+    match /personal_limpieza/{docId} {
+      allow read: if recepcion() || (esLimpieza() && resource.data.usuarioId == request.auth.uid);
+      allow create, update: if recepcion()
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && request.resource.data.activo is bool;
+      allow delete: if false;
     }
   }
 }

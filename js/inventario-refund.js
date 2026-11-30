@@ -118,10 +118,14 @@ export const snapshotInventarioVenta = (carrito = [], productos = [], inventario
 export const descontarInventarioItems = async ({
   items = [],
   usuario,
+  usuarioId = "",
   motivo,
   tipoMovimiento = "salida",
   inventarioItems = []
 }) => {
+  if (tipoMovimiento === "venta" || tipoMovimiento === "reembolso") {
+    throw new Error("Ese cambio de inventario tiene que hacerse dentro de la venta o de su anulación.");
+  }
   const fallos = [];
   let ok = 0;
 
@@ -149,7 +153,8 @@ export const descontarInventarioItems = async ({
         cantidad: item.cantidad,
         tipoMovimiento,
         motivo: `${motivo} — ${item.nombre ?? inventarioId}`,
-        usuario
+        usuario,
+        usuarioId
       });
       ok++;
     } catch (e) {
@@ -162,13 +167,10 @@ export const descontarInventarioItems = async ({
 };
 
 export const reembolsarInventarioItems = async ({ items, usuario, motivo, inventarioItems = [] }) => {
-  return descontarInventarioItems({
-    items,
-    usuario,
-    motivo,
-    tipoMovimiento: "reembolso",
-    inventarioItems
-  });
+  if ((items || []).some((item) => item?.inventarioId && Number(item.cantidad) > 0)) {
+    throw new Error("La devolución de inventario se hace al anular la venta, una sola vez.");
+  }
+  return { ok: 0, fallos: [], usuario, motivo, inventarioItems };
 };
 
 export const reembolsarInventarioCarritoMesa = async ({

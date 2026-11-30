@@ -8,7 +8,7 @@ let habitacionesCache = [];
 let listenerStarted = false;
 
 const estadoOptions = (selected = "disponible") =>
-  ["disponible", "ocupada", "limpieza", "mantenimiento"]
+  ["disponible", "ocupada", "reservada", "limpieza", "mantenimiento"]
     .map((estado) => `<option value="${estado}" ${estado === selected ? "selected" : ""}>${estado}</option>`)
     .join("");
 
@@ -25,9 +25,37 @@ const formFields = (raw) => {
         <select name="estado" class="input-base">${estadoOptions(data.estado ?? "disponible")}</select>
       </div>
     </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div>
+        <label class="block text-sm mb-1">Tipo</label>
+        <input name="tipo" class="input-base" value="${escapeHtml(data.tipo ?? "Estándar")}" />
+      </div>
+      <div>
+        <label class="block text-sm mb-1">Capacidad</label>
+        <input name="capacidad" type="number" min="1" class="input-base" value="${escapeHtml(data.capacidad ?? 2)}" />
+      </div>
+    </div>
     <div>
-      <label class="block text-sm mb-1">Nombre del huésped</label>
+      <label class="block text-sm mb-1">Descripción</label>
+      <input name="descripcion" class="input-base" value="${escapeHtml(data.descripcion ?? "")}" />
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div>
+        <label class="block text-sm mb-1">Tarifa base</label>
+        <input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="${escapeHtml(data.tarifa ?? 0)}" />
+      </div>
+      <div>
+        <label class="block text-sm mb-1">Características</label>
+        <input name="caracteristicas" class="input-base" value="${escapeHtml(data.caracteristicas ?? "")}" />
+      </div>
+    </div>
+    <div>
+      <label class="block text-sm mb-1">Nombre del huésped (solo referencia)</label>
       <input name="huesped" class="input-base" value="${escapeHtml(data.huesped ?? "")}" />
+    </div>
+    <div>
+      <label class="block text-sm mb-1">Observaciones</label>
+      <textarea name="observaciones" class="input-base">${escapeHtml(data.observaciones ?? "")}</textarea>
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div>
@@ -85,12 +113,16 @@ const openHabitacionModal = (item = null) => {
       if (!numero) throw new Error("Número obligatorio");
       await saveHabitacion(data?.id ?? null, {
         numero,
+        descripcion: safeText(fd.get("descripcion")),
+        tipo: safeText(fd.get("tipo")) || "Estándar",
+        capacidad: toNumber(fd.get("capacidad"), 2),
+        tarifa: toNumber(fd.get("tarifa"), 0),
+        caracteristicas: safeText(fd.get("caracteristicas")),
+        observaciones: safeText(fd.get("observaciones")),
         huesped: safeText(fd.get("huesped")),
         estado: safeText(fd.get("estado")) || "disponible",
         fechaIngreso: safeText(fd.get("fechaIngreso")),
-        fechaSalida: safeText(fd.get("fechaSalida")),
-        consumos: data?.consumos ?? [],
-        totalConsumos: toNumber(data?.totalConsumos, 0)
+        fechaSalida: safeText(fd.get("fechaSalida"))
       });
       alertSuccess(data?.id ? "Habitación actualizada" : "Habitación creada");
     }
@@ -101,10 +133,10 @@ const openCheckoutModal = (habitacion) => {
   const consumos = habitacion?.consumos ?? [];
   const total = consumos.reduce((sum, c) => sum + toNumber(c.total, 0), 0);
   openModal({
-    title: `Checkout habitación ${habitacion.numero ?? ""}`,
+    title: `Consumos históricos — habitación ${habitacion.numero ?? ""}`,
     size: "xl",
     content: `
-      <p class="text-zinc-400 mb-3">Huésped: <strong class="text-white">${escapeHtml(habitacion.huesped ?? "—")}</strong></p>
+      <p class="text-zinc-400 mb-3">La liquidación se hace en Hotel, sobre la estadía. Esta lista no cobra ni cierra la cuenta. Huésped de referencia: <strong class="text-white">${escapeHtml(habitacion.huesped ?? "—")}</strong></p>
       <div class="table-scroll-wrap rounded-2xl border border-zinc-800 bg-zinc-950">
         <table class="admin-table">
           <thead>

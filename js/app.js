@@ -4,6 +4,7 @@ import { buildSidebar } from "../components/sidebar.js";
 import { alertError } from "./alerts.js";
 import { listenVentas, listenInventario, listenPedidos } from "../firebase/firestore.js";
 import { formatCurrency, escapeHtml, toNumber } from "./helpers.js";
+import { esIngresoRestauranteCobrado } from "./hotel-logic.js";
 
 const dashboardContent = document.getElementById("dashboard-content");
 let ventasCache = [];
@@ -48,7 +49,7 @@ const rangeByFilter = () => {
 const ventasFiltradas = () => {
   const { from, to } = rangeByFilter();
   return ventasCache.filter((venta) => {
-    if (venta?.estado && venta.estado !== "pagado") return false;
+    if (!esIngresoRestauranteCobrado(venta)) return false;
     const date = parseVentaDate(venta);
     return date && date >= from && date <= to;
   });

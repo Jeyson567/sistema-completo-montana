@@ -6,7 +6,7 @@
   listenHabitaciones,
   cobrarMesaConTicket,
   cargarMesaAHabitacion,
-  anularVenta
+  anularVentaConInventario
 } from "../../firebase/firestore.js";
 import { protectModule } from "../../js/guard.js";
 import { buildSidebar } from "../../components/sidebar.js";
@@ -14,10 +14,7 @@ import { openFormModal } from "../../components/modal.js";
 import { formatCurrency, escapeHtml, toNumber, normalizeRecord } from "../../js/helpers.js";
 import { alertSuccess, alertError } from "../../js/alerts.js";
 import { printTicket } from "../../js/print-ticket.js";
-import {
-  reembolsarInventarioItems,
-  snapshotInventarioVenta
-} from "../../js/inventario-refund.js";
+import { snapshotInventarioVenta } from "../../js/inventario-refund.js";
 
 let mesasCache = [];
 let ventasCache = [];
@@ -33,6 +30,14 @@ const nowParts = () => {
     hora: d.toLocaleTimeString("es-GT", { hour: "2-digit", minute: "2-digit" })
   };
 };
+
+const clavesDeLineas = (lineas) =>
+  (lineas ?? []).map((linea, index) => ({
+    lineaId: linea?.lineaId || "",
+    index,
+    nombre: linea?.nombre || "",
+    subtotal: toNumber(linea?.subtotal, 0)
+  }));
 
 const estadoVentaClass = (estado) => {
   const map = {
@@ -76,8 +81,8 @@ const renderMesasCobro = () => {
 };
 
 const habitacionOptions = () => {
-  const ocupadas = habitacionesCache.filter((h) => h.estado === "ocupada");
-  if (!ocupadas.length) return `<option value="">— No hay habitaciones ocupadas —</option>`;
+  const ocupadas = habitacionesCache.filter((h) => h.estado === "ocupada" && h.estadiaActivaId);
+  if (!ocupadas.length) return `<option value="">— No hay estadías abiertas —</option>`;
   return ocupadas
     .map((h) => `<option value="${h.id}">${escapeHtml(h.numero ?? "")} — ${escapeHtml(h.huesped ?? "Huésped")}</option>`)
     .join("");
@@ -93,7 +98,7 @@ const openCargarHabitacionModal = (mesa) => {
     size: "md",
     submitLabel: "Cargar consumo",
     formHtml: `
-      <p class="text-zinc-400 text-sm">El consumo se agregará a la habitación y la mesa quedará libre. No se registra pago inmediato.</p>
+      <p class="text-zinc-400 text-sm">El consumo se carga a la estadía abierta. No se cobra aquí y el inventario se descuenta una sola vez.</p>
       <div>
         <label class="block text-sm mb-1">Habitación</label>
         <select name="habitacionId" class="input-base" required>${habitacionOptions()}</select>
@@ -115,6 +120,7 @@ const openCargarHabitacionModal = (mesa) => {
         mesaId: m.id,
         mesero: m.meseroAsignado || profileCache?.nombre || "—",
         usuario,
+        usuarioId: profileCache?.id || "",
         productos: carrito.map((l) => ({
           nombre: l.esAdicional ? `${l.nombre} [Adicional]` : l.nombre,
           cantidad: l.cantidad ?? 1,
@@ -124,9 +130,16 @@ const openCargarHabitacionModal = (mesa) => {
         })),
         inventarioDescuentos,
         subtotal: toNumber(m.total, 0),
-        total: toNumber(m.total, 0)
+        total: toNumber(m.total, 0),
+        lineasClave: clavesDeLineas(carrito)
       };
-      await cargarMesaAHabitacion({ mesaId: m.id, habitacionId, consumoPayload, inventarioDescuentos });
+      await cargarMesaAHabitacion({
+        mesaId: m.id,
+        habitacionId,
+        consumoPayload,
+        inventarioDescuentos,
+        lineasClave: consumoPayload.lineasClave
+      });
       alertSuccess("Consumo cargado a habitación");
     }
   });
@@ -229,6 +242,12 @@ const openDividirCuentaModal = (mesa) => {
         inventarioDescuentos,
         lineaIdsCobradas,
         indicesCobrados,
+        lineasClave: seleccion.map((entry) => ({
+          lineaId: entry.linea?.lineaId || "",
+          index: entry.index,
+          nombre: entry.linea?.nombre || "",
+          subtotal: toNumber(entry.linea?.subtotal, 0)
+        })),
         parcial: lineas.length < carrito.length,
         subtotal: sub,
         descuento,
@@ -237,6 +256,7 @@ const openDividirCuentaModal = (mesa) => {
         total,
         metodoPago,
         cobradoPor: usuario,
+        usuarioId: profileCache?.id || "",
         estado: "pagado"
       };
 
@@ -279,7 +299,11 @@ const renderHistorial = () => {
   tbody.innerHTML = ventasCache
     .map((v) => {
       const estado = v.estado ?? "pagado";
-      const puedeAnular = estado === "pagado";
+      const rol = String(profileCache?.rol ?? "").toLowerCase();
+      const puedeAnular =
+        (rol === "admin" || rol === "caja") &&
+        !v.estadiaId &&
+        (estado === "pagado" || estado === "cargado_habitacion");
       return `
     <tr class="border-b border-zinc-800">
       <td class="p-3 font-mono">${escapeHtml(v.ticket ?? "")}</td>
@@ -316,20 +340,7 @@ const openAnularVentaModal = (venta) => {
       if (!motivo) throw new Error("Indica el motivo");
       const usuario = profileCache?.nombre ?? profileCache?.email ?? "caja";
 
-      const items = venta.inventarioDescuentos ?? [];
-      if (items.length) {
-        const { fallos } = await reembolsarInventarioItems({
-          items,
-          usuario,
-          motivo: `Anulación ${venta.ticket}: ${motivo}`,
-          inventarioItems: inventarioCache
-        });
-        if (fallos?.length) {
-          console.warn("[caja] Reembolso parcial de inventario:", fallos);
-        }
-      }
-
-      await anularVenta({ ventaId: venta.id, motivo, usuario });
+      await anularVentaConInventario({ ventaId: venta.id, motivo, usuario, usuarioId: profileCache?.id || "" });
       alertSuccess(`Venta ${venta.ticket} anulada — inventario reembolsado`);
     }
   });
@@ -396,11 +407,13 @@ const openCobroModal = (mesa) => {
               }))
             : null) ?? [{ nombre: "Consumo", cantidad: 1, subtotal: sub }],
         inventarioDescuentos,
+        lineasClave: clavesDeLineas(carrito),
         subtotal: sub,
         propina,
         total,
         metodoPago,
         cobradoPor: usuario,
+        usuarioId: profileCache?.id || "",
         estado: "pagado"
       };
 

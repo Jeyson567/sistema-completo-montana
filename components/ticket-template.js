@@ -21,7 +21,9 @@ export const ticketTemplate80mm = (venta) => {
     <p style="margin:2px 0;font-size:12px;">Fecha: ${venta?.fecha ?? ""}</p>
     <p style="margin:2px 0;font-size:12px;">Hora: ${venta?.hora ?? ""}</p>
     <p style="margin:2px 0;font-size:12px;">Mesa: ${venta?.mesa ?? ""}</p>
-    <p style="margin:2px 0;font-size:12px;">Mesero: ${venta?.mesero ?? ""}</p>
+    ${venta?.habitacionNumero ? `<p style="margin:2px 0;font-size:12px;">Habitación: ${venta.habitacionNumero}</p>` : ""}
+    ${venta?.estadiaNumero ? `<p style="margin:2px 0;font-size:12px;">Estadía: ${venta.estadiaNumero}</p>` : ""}
+    <p style="margin:2px 0;font-size:12px;">Mesero: ${venta?.mesero || venta?.responsable || ""}</p>
     <p style="margin:8px 0;text-align:center;">---</p>
     <p style="margin:4px 0;font-weight:bold;font-size:12px;">Productos</p>
     ${lineasProductos}

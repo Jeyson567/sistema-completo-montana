@@ -60,7 +60,7 @@ export const completeLoginSession = async (uid) => {
 
   if (!isValidRole(rol)) {
     throw new AuthSessionError(
-      `Rol no válido: "${profile.rol}". Roles permitidos: admin, mesero, cocina, caja.`,
+      `Rol no válido: "${profile.rol}". Roles permitidos: admin, mesero, cocina, caja, limpieza.`,
       "INVALID_ROLE"
     );
   }

@@ -69,7 +69,7 @@ const renderTabla = () => {
         <td class="p-3 font-mono text-orange-300">${escapeHtml(v.ticket ?? "—")}</td>
         <td class="p-3">${escapeHtml(v.fecha ?? "")}</td>
         <td class="p-3">${escapeHtml(v.hora ?? "")}</td>
-        <td class="p-3">${escapeHtml(v.mesa ?? "")}</td>
+        <td class="p-3">${escapeHtml(v.mesa || (v.habitacionNumero ? `Hab ${v.habitacionNumero}` : ""))}</td>
         <td class="p-3">${escapeHtml(v.mesero ?? "")}</td>
         <td class="p-3 text-right font-bold">${formatCurrency(v.total ?? 0)}</td>
         <td class="p-3 capitalize">${escapeHtml(v.metodoPago ?? "")}</td>

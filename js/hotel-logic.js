@@ -1,0 +1,667 @@
+/**
+ * Reglas puras del PMS. Sin Firebase ni DOM, para poder probarlas y
+ * reutilizarlas en transacciones y en la interfaz.
+ */
+
+export const ESTADOS_HABITACION = ["disponible", "ocupada", "reservada", "limpieza", "mantenimiento"];
+export const ESTADOS_RESERVA = ["pendiente", "confirmada", "cancelada", "convertida", "no_presentada"];
+export const ESTADOS_TICKET_CARGO = new Set(["abierto", "cerrado", "pagado", "cargado_habitacion"]);
+export const TIPOS_PAGO = new Set(["anticipo", "abono", "pago", "liquidacion"]);
+export const METODOS_PAGO_BASE = ["efectivo", "transferencia", "tarjeta"];
+
+export const round2 = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+};
+
+export const parseISOFecha = (iso) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso ?? "").trim());
+  if (!match) return null;
+  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+};
+
+export const hoyISO = (date = new Date()) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+export const isoATexto = (iso) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso ?? "").trim());
+  if (!match) return String(iso ?? "");
+  return `${match[3]}/${match[2]}/${match[1]}`;
+};
+
+export const sumarDiasISO = (iso, dias) => {
+  const fecha = parseISOFecha(iso);
+  if (!fecha) return "";
+  fecha.setUTCDate(fecha.getUTCDate() + Number(dias || 0));
+  const y = fecha.getUTCFullYear();
+  const m = String(fecha.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(fecha.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+/** Noches entre llegada y salida. El día de salida no se cobra. Misma fecha = 1 (day use). */
+export const nochesEntre = (entrada, salida) => {
+  const inicio = parseISOFecha(entrada);
+  const fin = parseISOFecha(salida);
+  if (!inicio || !fin) return null;
+  const diff = Math.round((fin.getTime() - inicio.getTime()) / 86400000);
+  if (diff < 0) return null;
+  return diff === 0 ? 1 : diff;
+};
+
+/** Intervalo [inicio, fin) en ms UTC. La salida es exclusiva. */
+export const intervaloHospedaje = (entrada, salida) => {
+  const inicio = parseISOFecha(entrada);
+  if (!inicio) return null;
+  let finIso = salida;
+  const noches = nochesEntre(entrada, salida);
+  if (noches === null) return null;
+  if (noches === 1 && parseISOFecha(salida) && parseISOFecha(salida).getTime() === inicio.getTime()) {
+    finIso = sumarDiasISO(entrada, 1);
+  }
+  const fin = parseISOFecha(finIso);
+  if (!fin || fin.getTime() <= inicio.getTime()) return null;
+  return [inicio.getTime(), fin.getTime()];
+};
+
+export const intervalosSolapan = (a, b) => {
+  if (!a || !b) return false;
+  return a[0] < b[1] && b[0] < a[1];
+};
+
+export const rangoIncluyeFecha = (entrada, salida, iso) => {
+  const rango = intervaloHospedaje(entrada, salida);
+  const punto = parseISOFecha(iso);
+  if (!rango || !punto) return false;
+  const t = punto.getTime();
+  return t >= rango[0] && t < rango[1];
+};
+
+export const normalizarEstadoHabitacion = (estado) => {
+  const value = String(estado ?? "").trim().toLowerCase();
+  return ESTADOS_HABITACION.includes(value) ? value : "disponible";
+};
+
+export const compararNumeroHabitacion = (a, b) =>
+  String(a ?? "").localeCompare(String(b ?? ""), "es", { numeric: true, sensitivity: "base" });
+
+export const normalizarDocumento = (value) => String(value ?? "").replace(/[\s-]/g, "").toUpperCase();
+
+export const normalizarTelefono = (value) => String(value ?? "").replace(/\D/g, "");
+
+export const normalizarNombre = (value) =>
+  String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+
+export const evaluarCliente = (input, existentes = [], excluirId = null) => {
+  const nombre = String(input?.nombre ?? input?.nombreCompleto ?? "").trim();
+  if (!nombre) return { ok: false, error: "El nombre del cliente es obligatorio." };
+
+  for (const campo of ["dpi", "pasaporte", "nit"]) {
+    const valor = normalizarDocumento(input?.[campo]);
+    if (!valor) continue;
+    const duplicado = existentes.find(
+      (cliente) => cliente?.id !== excluirId && normalizarDocumento(cliente?.[campo]) === valor
+    );
+    if (duplicado) {
+      const etiqueta = campo === "dpi" ? "DPI" : campo === "nit" ? "NIT" : "pasaporte";
+      return {
+        ok: false,
+        error: `Ya existe el expediente de ${duplicado.nombre || "otro cliente"} con el mismo ${etiqueta}.`,
+        clienteId: duplicado.id
+      };
+    }
+  }
+
+  const advertencias = [];
+  const tel = normalizarTelefono(input?.telefono || input?.whatsapp);
+  const nom = normalizarNombre(nombre);
+  for (const cliente of existentes) {
+    if (!cliente || cliente.id === excluirId) continue;
+    const telCliente = normalizarTelefono(cliente.telefono || cliente.whatsapp);
+    if (tel && telCliente && tel === telCliente) {
+      advertencias.push(`El teléfono coincide con ${cliente.nombre || "otro expediente"}.`);
+      continue;
+    }
+    if (nom && normalizarNombre(cliente.nombre) === nom) {
+      advertencias.push(`Ya hay un expediente con el nombre ${cliente.nombre}.`);
+    }
+  }
+
+  return { ok: true, advertencias, nombre };
+};
+
+const finEstadia = (estadia, hoy) => {
+  if (!estadia) return "";
+  if (estadia.estado === "abierta") {
+    const prevista = estadia.fechaSalidaPrevista;
+    if (prevista && hoy && prevista > hoy) return prevista;
+    return sumarDiasISO(hoy || estadia.fechaEntrada, 1);
+  }
+  return estadia.fechaSalidaReal || estadia.fechaSalidaPrevista || estadia.fechaEntrada;
+};
+
+export const conflictosHabitacion = ({
+  habitacionId,
+  desde,
+  hasta,
+  hoy,
+  estadias = [],
+  reservaciones = [],
+  excluirEstadiaId = null,
+  excluirReservacionId = null
+}) => {
+  const rango = intervaloHospedaje(desde, hasta);
+  if (!rango) return [{ tipo: "fechas", mensaje: "Las fechas de la estadía no son válidas." }];
+  const motivos = [];
+
+  for (const estadia of estadias) {
+    if (!estadia || estadia.habitacionId !== habitacionId || estadia.id === excluirEstadiaId) continue;
+    if (estadia.estado === "cancelada") continue;
+    const fin = finEstadia(estadia, hoy);
+    if (intervalosSolapan(rango, intervaloHospedaje(estadia.fechaEntrada, fin))) {
+      motivos.push({
+        tipo: "estadia",
+        id: estadia.id,
+        mensaje: `La estadía ${estadia.numero || estadia.id} ya ocupa esa habitación en esas fechas.`
+      });
+    }
+  }
+
+  for (const reserva of reservaciones) {
+    if (!reserva || reserva.habitacionId !== habitacionId || reserva.id === excluirReservacionId) continue;
+    if (!["pendiente", "confirmada"].includes(reserva.estado)) continue;
+    if (intervalosSolapan(rango, intervaloHospedaje(reserva.fechaEntrada, reserva.fechaSalida))) {
+      motivos.push({
+        tipo: "reservacion",
+        id: reserva.id,
+        mensaje: `La reservación ${reserva.numero || reserva.id} ya cubre esas fechas.`
+      });
+    }
+  }
+
+  return motivos;
+};
+
+export const puedeAsignarHabitacion = ({
+  habitacion,
+  desde,
+  hasta,
+  hoy,
+  estadias = [],
+  reservaciones = [],
+  excluirEstadiaId = null,
+  excluirReservacionId = null,
+  esCheckIn = false
+}) => {
+  if (!habitacion?.id) return { ok: false, mensaje: "Habitación no encontrada." };
+  const estado = normalizarEstadoHabitacion(habitacion.estado);
+  if (estado === "mantenimiento") {
+    return { ok: false, mensaje: "La habitación está en mantenimiento." };
+  }
+
+  const conflictos = conflictosHabitacion({
+    habitacionId: habitacion.id,
+    desde,
+    hasta,
+    hoy,
+    estadias,
+    reservaciones,
+    excluirEstadiaId,
+    excluirReservacionId
+  });
+  if (conflictos.length) return { ok: false, mensaje: conflictos[0].mensaje, conflictos };
+
+  const abierta = estadias.find(
+    (item) => item?.habitacionId === habitacion.id && item?.estado === "abierta" && item.id !== excluirEstadiaId
+  );
+  if (abierta) return { ok: false, mensaje: "La habitación ya tiene una estadía abierta." };
+
+  const incluyeHoy = rangoIncluyeFecha(desde, hasta, hoy);
+  if (estado === "limpieza" && incluyeHoy) {
+    return { ok: false, mensaje: "La habitación está en limpieza. Confírmala como disponible antes de ocuparla." };
+  }
+  if (estado === "ocupada" && incluyeHoy && !esCheckIn) {
+    return { ok: false, mensaje: "La habitación está ocupada." };
+  }
+  if (estado === "ocupada" && esCheckIn && habitacion.estadiaActivaId && habitacion.estadiaActivaId !== excluirEstadiaId) {
+    return { ok: false, mensaje: "La habitación ya está ligada a otra estadía." };
+  }
+  return { ok: true, mensaje: "" };
+};
+
+const cubreFecha = (desde, hasta, fecha) => !!fecha && rangoIncluyeFecha(desde, hasta, fecha);
+
+/**
+ * Estado para una fecha concreta.
+ * Hoy respeta limpieza y ocupación física.
+ * Una fecha futura no marca disponible una habitación ya reservada o ocupada ese día.
+ */
+export const estadoHabitacionEnFecha = (habitacion, contexto = {}) => {
+  const hoy = contexto.hoy || contexto.fecha || "";
+  const fecha = contexto.fecha || hoy;
+  const estado = normalizarEstadoHabitacion(habitacion?.estado);
+  if (estado === "mantenimiento") return "mantenimiento";
+  const esHoy = !fecha || !hoy || fecha === hoy;
+  const estadias = contexto.estadias ?? [];
+  const reservaciones = contexto.reservaciones ?? [];
+  const periodos = Array.isArray(habitacion?.periodos) ? habitacion.periodos : [];
+
+  const estadiaCubre = estadias.some((item) => {
+    if (!item || item.habitacionId !== habitacion?.id) return false;
+    if (item.estado !== "abierta") return false;
+    return cubreFecha(item.fechaEntrada, finEstadia(item, hoy), fecha);
+  });
+  const periodoEstadia = periodos.some(
+    (item) => item?.tipo === "estadia" && item.estado === "abierta" && cubreFecha(item.desde, item.hasta, fecha)
+  );
+  const reservada =
+    reservaciones.some(
+      (reserva) =>
+        reserva?.habitacionId === habitacion?.id &&
+        ["pendiente", "confirmada"].includes(reserva.estado) &&
+        cubreFecha(reserva.fechaEntrada, reserva.fechaSalida, fecha)
+    ) ||
+    periodos.some(
+      (item) =>
+        item?.tipo === "reservacion" &&
+        ["pendiente", "confirmada"].includes(item.estado) &&
+        cubreFecha(item.desde, item.hasta, fecha)
+    );
+
+  if (esHoy && estado === "limpieza") return "limpieza";
+  if (estadiaCubre || periodoEstadia || (esHoy && estado === "ocupada")) return "ocupada";
+  if (reservada) return "reservada";
+  return "disponible";
+};
+
+export const estadoOperativoHabitacion = (habitacion, contexto = {}) => estadoHabitacionEnFecha(habitacion, contexto);
+
+export const cuentaComoCargoHotel = (venta) => {
+  if (!venta?.estadiaId) return false;
+  const estado = String(venta.estado ?? "");
+  if (estado === "anulado" || estado === "reembolsado" || estado === "cancelado") return false;
+  if (!estado) return true;
+  return ESTADOS_TICKET_CARGO.has(estado);
+};
+
+/** Venta de restaurante cobrada en caja. No incluye cargos de una estadía. */
+export const esIngresoRestauranteCobrado = (venta) => {
+  if (!venta || venta.estadiaId) return false;
+  const estado = String(venta.estado ?? "");
+  if (estado === "cargado_habitacion" || estado === "abierto" || estado === "cerrado" || estado === "anulado" || estado === "reembolsado") {
+    return false;
+  }
+  return !estado || estado === "pagado";
+};
+
+/**
+ * Une ventas y el arreglo legado `consumos` sin contar dos veces el mismo id.
+ * Los consumos sin estadiaId no entran a una cuenta nueva.
+ */
+export const cargosUnicosEstadia = (estadiaId, ventas = [], consumos = []) => {
+  const propios = (ventas ?? []).filter((venta) => venta?.estadiaId === estadiaId && cuentaComoCargoHotel(venta));
+  const ids = new Set(propios.map((venta) => venta.id).filter(Boolean));
+  const legado = (consumos ?? []).filter((consumo) => {
+    if (!consumo || consumo.estado === "anulado") return false;
+    if (consumo.estadiaId !== estadiaId) return false;
+    if (consumo.id && ids.has(consumo.id)) return false;
+    return true;
+  });
+  return [
+    ...propios.map((venta) => ({ ...venta, origenCuenta: "ventas" })),
+    ...legado.map((consumo) => ({ ...consumo, origenCuenta: "consumo_legado", estado: consumo.estado || "cargado_habitacion" }))
+  ];
+};
+
+export const pagosEfectivos = (movimientos = [], estadiaId = null, anticiposIds = []) => {
+  const extra = new Set(anticiposIds ?? []);
+  const lista = (movimientos ?? []).filter((mov) => !estadiaId || mov?.estadiaId === estadiaId || extra.has(mov?.id));
+  const reversados = new Set(
+    lista.filter((mov) => mov?.tipo === "reversion" && mov.movimientoOriginalId).map((mov) => mov.movimientoOriginalId)
+  );
+  return lista.filter((mov) => TIPOS_PAGO.has(mov?.tipo) && !reversados.has(mov.id));
+};
+
+export const creditosEfectivos = (movimientos = [], estadiaId = null) => {
+  const lista = (movimientos ?? []).filter((mov) => !estadiaId || mov?.estadiaId === estadiaId);
+  const reversados = new Set(
+    lista.filter((mov) => mov?.tipo === "reversion" && mov.movimientoOriginalId).map((mov) => mov.movimientoOriginalId)
+  );
+  return lista.filter((mov) => mov?.tipo === "ajuste_credito" && !reversados.has(mov.id));
+};
+
+export const calcularCuenta = ({ estadiaId, ventas = [], movimientos = [], consumos = [], anticiposIds = [] }) => {
+  const cargos = cargosUnicosEstadia(estadiaId, ventas, consumos);
+  const pagos = pagosEfectivos(movimientos, estadiaId, anticiposIds);
+  const creditos = creditosEfectivos(movimientos, estadiaId);
+  const totalCargos = round2(cargos.reduce((sum, item) => sum + Number(item.total || 0), 0));
+  const totalPagado = round2(pagos.reduce((sum, item) => sum + Number(item.monto || 0), 0));
+  const totalCreditos = round2(creditos.reduce((sum, item) => sum + Number(item.monto || 0), 0));
+  const saldoPendiente = round2(totalCargos - totalCreditos - totalPagado);
+  return { cargos, pagos, creditos, totalCargos, totalPagado, totalCreditos, saldoPendiente };
+};
+
+export const cuentaEstadoPorSaldo = ({ saldoPendiente, totalCargos, totalPagado, cerrada }) => {
+  if (cerrada) return "cerrada";
+  if (round2(saldoPendiente) > 0) return "pendiente_pago";
+  if (round2(totalCargos) === 0 && round2(totalPagado) === 0) return "abierta";
+  return "pagada";
+};
+
+export const validarMontoPago = (monto, saldo) => {
+  const valor = round2(monto);
+  const pendiente = round2(saldo);
+  if (!(valor > 0)) throw new Error("El monto debe ser mayor a cero.");
+  if (valor > pendiente + 0.001) throw new Error("El monto supera el saldo pendiente.");
+  return valor;
+};
+
+export const validarLineasMesa = (carrito, claves = []) => {
+  const actual = Array.isArray(carrito) ? carrito : [];
+  if (!claves?.length) {
+    if (!actual.length) throw new Error("Esta cuenta ya fue cobrada o la mesa ya no tiene consumo.");
+    return { cobradas: actual, restantes: [] };
+  }
+
+  const usados = new Set();
+  const cobradas = [];
+  for (const clave of claves) {
+    const index = actual.findIndex((linea, i) => {
+      if (usados.has(i)) return false;
+      if (clave?.lineaId && linea?.lineaId) return linea.lineaId === clave.lineaId;
+      return i === Number(clave?.index);
+    });
+    if (index < 0) throw new Error("El pedido cambió o ya fue registrado. No se volvió a cobrar.");
+    const linea = actual[index];
+    if (clave?.nombre && String(linea?.nombre ?? "") !== String(clave.nombre)) {
+      throw new Error("El pedido cambió. Actualiza la pantalla antes de reintentar.");
+    }
+    const subtotal = round2(linea?.subtotal ?? 0);
+    const esperado = round2(clave?.subtotal ?? subtotal);
+    if (claves.length && Number.isFinite(Number(clave?.subtotal)) && subtotal !== esperado) {
+      throw new Error("El total del pedido cambió. Actualiza la pantalla antes de reintentar.");
+    }
+    usados.add(index);
+    cobradas.push(linea);
+  }
+
+  return { cobradas, restantes: actual.filter((_, i) => !usados.has(i)) };
+};
+
+export const tipoConsumoDesdeOrigen = (origen = "") => {
+  const texto = String(origen).toLowerCase();
+  if (texto.includes("bebida") || texto.includes("bar")) return "bebidas";
+  if (texto.includes("servicio")) return "servicio";
+  if (texto.includes("hosped")) return "hospedaje";
+  return "restaurante";
+};
+
+export const resumirHabitaciones = (habitaciones, contexto) => {
+  const grupos = { disponible: [], ocupada: [], reservada: [], limpieza: [], mantenimiento: [] };
+  const ordenadas = [...(habitaciones ?? [])].sort((a, b) => compararNumeroHabitacion(a?.numero, b?.numero));
+  for (const habitacion of ordenadas) {
+    const estado = estadoOperativoHabitacion(habitacion, contexto);
+    (grupos[estado] ?? grupos.disponible).push(habitacion);
+  }
+  return {
+    grupos,
+    totales: {
+      total: ordenadas.length,
+      disponible: grupos.disponible.length,
+      ocupada: grupos.ocupada.length,
+      reservada: grupos.reservada.length,
+      limpieza: grupos.limpieza.length,
+      mantenimiento: grupos.mantenimiento.length
+    }
+  };
+};
+
+const lineaHabitacion = (habitacion) => {
+  const tipo = String(habitacion?.tipo ?? "").trim();
+  const numero = habitacion?.numero ?? "—";
+  return tipo ? `Habitación ${numero} — ${tipo}` : `Habitación ${numero}`;
+};
+
+export const textoInformeHabitaciones = ({ habitaciones = [], tipo = "general", fechaTexto, horaTexto, contexto }) => {
+  const resumen = resumirHabitaciones(habitaciones, contexto);
+  const titulo =
+    tipo === "disponibles" ? "HABITACIONES DISPONIBLES" : tipo === "ocupadas" ? "HABITACIONES OCUPADAS" : "REPORTE DE HABITACIONES";
+  const bloques = [];
+  const agregar = (etiqueta, lista) => {
+    bloques.push(etiqueta);
+    bloques.push(lista.length ? lista.map(lineaHabitacion).join("\n") : "Ninguna");
+    bloques.push("");
+  };
+
+  if (tipo === "disponibles") agregar("DISPONIBLES", resumen.grupos.disponible);
+  else if (tipo === "ocupadas") agregar("OCUPADAS", resumen.grupos.ocupada);
+  else {
+    agregar("DISPONIBLES", resumen.grupos.disponible);
+    agregar("OCUPADAS", resumen.grupos.ocupada);
+    agregar("RESERVADAS", resumen.grupos.reservada);
+    agregar("LIMPIEZA", resumen.grupos.limpieza);
+    agregar("MANTENIMIENTO", resumen.grupos.mantenimiento);
+  }
+
+  const t = resumen.totales;
+  return [
+    "GRAN MONTANA",
+    titulo,
+    `Fecha del informe: ${fechaTexto}`,
+    `Hora: ${horaTexto}`,
+    `Consulta de disponibilidad: ${isoATexto(contexto?.fecha || contexto?.hoy || "")}`,
+    "",
+    ...bloques,
+    "RESUMEN",
+    `Total habitaciones: ${t.total}`,
+    `Disponibles: ${t.disponible}`,
+    `Ocupadas: ${t.ocupada}`,
+    `Reservadas: ${t.reservada}`,
+    `Limpieza: ${t.limpieza}`,
+    `Mantenimiento: ${t.mantenimiento}`
+  ].join("\n");
+};
+
+export const urlWhatsapp = (texto) => `https://wa.me/?text=${encodeURIComponent(texto)}`;
+
+export const claveIndiceDocumento = (tipo, valor) => {
+  const limpio = normalizarDocumento(valor).replace(/[^A-Z0-9]/g, "");
+  if (!limpio) return "";
+  return `${tipo}_${limpio}`.slice(0, 700);
+};
+
+/**
+ * Un anticipo escrito en cero no hereda el de la reservación.
+ * Si el monto coincide o lo supera, el depósito ya registrado se aplica una sola vez.
+ */
+export const resolverAnticipoCheckIn = ({ anticipoFormulario, reserva }) => {
+  const explicito = anticipoFormulario != null && typeof anticipoFormulario === "object";
+  const montoFormulario = explicito ? round2(anticipoFormulario.monto || 0) : 0;
+  const deposito = round2(reserva?.anticipoMonto || 0);
+  const disponible = Boolean(
+    reserva && deposito > 0 && reserva.anticipoMovimientoId && !reserva.anticipoAplicadoA && !reserva.anticipoReversionId
+  );
+  if (!disponible || montoFormulario <= 0) {
+    return { montoNuevo: montoFormulario, aplicarDeposito: false, deposito: 0 };
+  }
+  if (Math.abs(montoFormulario - deposito) < 0.001 || montoFormulario > deposito) {
+    return { montoNuevo: round2(Math.max(0, montoFormulario - deposito)), aplicarDeposito: true, deposito };
+  }
+  return { montoNuevo: montoFormulario, aplicarDeposito: false, deposito: 0 };
+};
+
+export const saldoTrasCargo = (estadia, total) => {
+  const totalCargos = round2(Number(estadia?.totalCargos || 0) + round2(total));
+  const totalCreditos = round2(estadia?.totalCreditos || 0);
+  const totalPagado = round2(estadia?.totalPagado || 0);
+  return {
+    totalCargos,
+    totalCreditos,
+    totalPagado,
+    saldoPendiente: round2(totalCargos - totalCreditos - totalPagado)
+  };
+};
+
+export const saldoTrasAnulacion = (estadia, totalTicket) => {
+  const total = round2(totalTicket);
+  const actual = round2(estadia?.totalCargos || 0);
+  if (total > actual + 0.001) {
+    throw new Error("El ticket no coincide con los cargos de la cuenta.");
+  }
+  const totalCargos = round2(actual - total);
+  const totalCreditos = round2(estadia?.totalCreditos || 0);
+  const totalPagado = round2(estadia?.totalPagado || 0);
+  return {
+    totalCargos,
+    totalCreditos,
+    totalPagado,
+    saldoPendiente: round2(totalCargos - totalCreditos - totalPagado)
+  };
+};
+
+export const resumirMovimientos = (movimientos = []) => {
+  const lista = movimientos ?? [];
+  const reversiones = lista.filter((mov) => mov?.tipo === "reversion");
+  const revertidos = new Set(reversiones.map((mov) => mov.movimientoOriginalId).filter(Boolean));
+  const pagos = lista.filter((mov) => TIPOS_PAGO.has(mov?.tipo) && !revertidos.has(mov.id));
+  const creditos = lista.filter((mov) => mov?.tipo === "ajuste_credito" && !revertidos.has(mov.id));
+  const recibido = round2(pagos.reduce((sum, mov) => sum + Number(mov.monto || 0), 0));
+  const devoluciones = round2(
+    reversiones.filter((mov) => mov.tipoOriginal !== "ajuste_credito").reduce((sum, mov) => sum + Number(mov.monto || 0), 0)
+  );
+  const totalCreditos = round2(creditos.reduce((sum, mov) => sum + Number(mov.monto || 0), 0));
+  return { recibido, devoluciones, creditos: totalCreditos, netoRecibido: round2(recibido - devoluciones) };
+};
+
+export const ESTADOS_LIMPIEZA = ["pendiente", "asignada", "en_proceso", "en_revision", "terminada", "requiere_nueva_limpieza"];
+
+export const CHECKLIST_LIMPIEZA_INICIAL = [
+  ["sabanas", "Cambiar sábanas"],
+  ["fundas", "Cambiar fundas"],
+  ["bano", "Limpiar baño"],
+  ["superficies", "Desinfectar superficies"],
+  ["espejos", "Limpiar espejos"],
+  ["pisos", "Limpiar pisos"],
+  ["toallas", "Revisar toallas"],
+  ["papel", "Revisar papel higiénico"],
+  ["cortesia", "Reponer artículos de cortesía"],
+  ["television", "Revisar televisión"],
+  ["clima", "Revisar aire acondicionado"],
+  ["iluminacion", "Revisar iluminación"],
+  ["grifos", "Verificar funcionamiento de grifos"],
+  ["mobiliario", "Revisar mobiliario"],
+  ["olvidados", "Verificar que no queden objetos olvidados"],
+  ["lista", "Confirmar que la habitación esté lista"]
+];
+
+export const normalizarChecklist = (tareas) => {
+  const origen = Array.isArray(tareas) && tareas.length
+    ? tareas
+    : CHECKLIST_LIMPIEZA_INICIAL.map(([id, nombre]) => ({ id, nombre }));
+  return origen
+    .map((item) => {
+      if (Array.isArray(item)) return { id: item[0], nombre: item[1], lista: false };
+      return {
+        id: String(item?.id || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, ""),
+        nombre: String(item?.nombre || "").trim(),
+        lista: !!item?.lista
+      };
+    })
+    .filter((item) => item.id && item.nombre);
+};
+
+export const siguienteEstadoLimpieza = (estado, accion) => {
+  const actual = String(estado || "");
+  const mapa = {
+    asignar: { desde: ["pendiente", "requiere_nueva_limpieza"], hacia: "asignada" },
+    iniciar: { desde: ["pendiente", "asignada", "requiere_nueva_limpieza"], hacia: "en_proceso" },
+    terminar: { desde: ["en_proceso"], hacia: "en_revision" },
+    aprobar: { desde: ["en_revision"], hacia: "terminada" },
+    rechazar: { desde: ["en_revision"], hacia: "requiere_nueva_limpieza" }
+  };
+  const paso = mapa[accion];
+  if (!paso?.desde.includes(actual)) {
+    return { ok: false, error: "Esa habitación no está en un paso que permita esta acción." };
+  }
+  return { ok: true, estado: paso.hacia };
+};
+
+export const puedeMarcarDisponible = (habitacion) => {
+  if (normalizarEstadoHabitacion(habitacion?.estado) !== "limpieza") return true;
+  return String(habitacion?.limpiezaEstado || "") === "terminada";
+};
+
+export const validarCantidadInventario = (cantidad) => {
+  const valor = Number(cantidad);
+  if (!Number.isFinite(valor) || valor <= 0) {
+    throw new Error("La cantidad de inventario debe ser mayor a cero.");
+  }
+  return valor;
+};
+
+export const idMovimientoInventario = ({ ventaId, indice, tipo }) => {
+  const base = String(ventaId || "").trim();
+  const n = Number(indice);
+  if (!base || !Number.isInteger(n) || n < 0) {
+    throw new Error("La referencia del movimiento de inventario no es válida.");
+  }
+  if (tipo === "venta") return `stk_${base}_${n}`;
+  if (tipo === "reembolso") return `dev_${base}_${n}`;
+  throw new Error("Tipo de movimiento de inventario no válido.");
+};
+
+export const puedeDevolverInventario = (venta) =>
+  Boolean(venta) && venta.inventarioRevertido !== true && venta.estado !== "anulado" && venta.estado !== "reembolsado";
+
+export const idTareaRegularizacion = (habitacionId) => {
+  const id = String(habitacionId || "").trim();
+  if (!id) throw new Error("La habitación no tiene una referencia válida.");
+  return `reg_${id}`;
+};
+
+/** Habitaciones en limpieza sin una tarea abierta y sin una regularización previa. */
+export const planRegularizacionLimpieza = (habitaciones = [], tareas = []) => {
+  const tareasPorId = new Map((tareas || []).filter((tarea) => tarea?.id).map((tarea) => [tarea.id, tarea]));
+  const conTareaAbierta = new Set(
+    (tareas || []).filter((tarea) => tarea?.habitacionId && tarea.estado !== "terminada").map((tarea) => tarea.habitacionId)
+  );
+  const crear = [];
+  const omitidas = [];
+  for (const habitacion of habitaciones || []) {
+    if (habitacion?.estado !== "limpieza" || !habitacion.id) continue;
+    if (habitacion.estadiaActivaId) {
+      omitidas.push({ habitacionId: habitacion.id, tareaId: "" });
+      continue;
+    }
+    const tareaId = idTareaRegularizacion(habitacion.id);
+    if (conTareaAbierta.has(habitacion.id) || tareasPorId.has(tareaId)) {
+      omitidas.push({ habitacionId: habitacion.id, tareaId });
+      continue;
+    }
+    crear.push({ habitacionId: habitacion.id, tareaId, numero: habitacion.numero || "" });
+  }
+  return { crear, omitidas };
+};
+
+export const minutosEntre = (inicio, fin) => {
+  const a = Number(inicio);
+  const b = Number(fin);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return null;
+  return Math.round((b - a) / 60000);
+};
+
+export const formatearCorrelativo = (numero, prefijo, ancho = 5) =>
+  `${prefijo}${String(numero).padStart(ancho, "0")}`;

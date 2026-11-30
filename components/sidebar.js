@@ -13,6 +13,8 @@ const menuByRole = {
     { label: "Categorías", href: "/modules/admin/admin.html#categorias", icon: "◫" },
     { label: "Inv. Cocina", href: "/modules/admin/admin.html#inventario-cocina", icon: "IC" },
     { label: "Inv. Bar", href: "/modules/admin/admin.html#inventario-bar", icon: "IB" },
+    { label: "Hotel", href: "/modules/hotel/hotel.html", icon: "H" },
+    { label: "Limpieza y personal", href: "/modules/limpieza/limpieza.html", icon: "L" },
     { label: "Habitaciones", href: "/modules/admin/admin.html#habitaciones", icon: "H" },
     { label: "Usuarios", href: "/modules/admin/admin.html#usuarios", icon: "👤" },
     { label: "Reportes", href: "/modules/admin/admin.html#reportes", icon: "📊" },
@@ -24,7 +26,10 @@ const menuByRole = {
     { label: "Historial", href: "/modules/caja/caja.html#historial", icon: "#" }
   ],
   [ROLES.cocina]: [{ label: "Monitor Cocina", href: "/modules/cocina/cocina.html", icon: "🍳" }],
+  [ROLES.limpieza]: [{ label: "Limpieza y personal", href: "/modules/limpieza/limpieza.html", icon: "L" }],
   [ROLES.caja]: [
+    { label: "Hotel", href: "/modules/hotel/hotel.html", icon: "H" },
+    { label: "Limpieza y personal", href: "/modules/limpieza/limpieza.html", icon: "L" },
     { label: "Cobros", href: "/modules/caja/caja.html", icon: "💵" },
     { label: "Historial", href: "/modules/caja/caja.html#historial", icon: "📋" },
     { label: "Reimpresión tickets", href: "/modules/reimpresion/reimpresion.html", icon: "🧾" }

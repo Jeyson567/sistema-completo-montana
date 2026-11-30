@@ -1,0 +1,298 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  evaluarCliente,
+  nochesEntre,
+  conflictosHabitacion,
+  puedeAsignarHabitacion,
+  calcularCuenta,
+  validarMontoPago,
+  validarLineasMesa,
+  esIngresoRestauranteCobrado,
+  textoInformeHabitaciones,
+  cuentaEstadoPorSaldo,
+  estadoOperativoHabitacion,
+  estadoHabitacionEnFecha,
+  resolverAnticipoCheckIn,
+  saldoTrasAnulacion,
+  resumirMovimientos,
+  siguienteEstadoLimpieza,
+  puedeMarcarDisponible,
+  claveIndiceDocumento,
+  idMovimientoInventario,
+  puedeDevolverInventario,
+  planRegularizacionLimpieza,
+  validarCantidadInventario,
+  round2
+} from "../js/hotel-logic.js";
+
+const hoy = "2026-11-29";
+const ctx = { estadias: [], reservaciones: [], hoy };
+
+test("cliente solo con nombre", () => {
+  const r = evaluarCliente({ nombre: "Ana" }, []);
+  assert.equal(r.ok, true);
+  assert.equal(r.advertencias.length, 0);
+});
+
+test("cliente completo y DPI duplicado", () => {
+  const existentes = [{ id: "c1", nombre: "Ana", dpi: "1234 5678 90101", telefono: "555" }];
+  const dup = evaluarCliente({ nombre: "Otra", dpi: "1234567890101" }, existentes);
+  assert.equal(dup.ok, false);
+  assert.equal(dup.clienteId, "c1");
+  const completo = evaluarCliente(
+    {
+      nombre: "Luis",
+      dpi: "999",
+      pasaporte: "P1",
+      nit: "1",
+      telefono: "111",
+      whatsapp: "111",
+      correo: "a@b.c",
+      direccion: "Zona 1",
+      procedencia: "Xela",
+      fechaNacimiento: "1990-01-01",
+      observaciones: ""
+    },
+    existentes
+  );
+  assert.equal(completo.ok, true);
+});
+
+test("mismo nombre advierte y no bloquea", () => {
+  const r = evaluarCliente({ nombre: "Ana" }, [{ id: "c1", nombre: "Ana" }]);
+  assert.equal(r.ok, true);
+  assert.equal(r.advertencias.length, 1);
+});
+
+test("no reserva dos veces la misma habitación y permite el día de salida", () => {
+  const reservas = [
+    { id: "r1", habitacionId: "h1", estado: "confirmada", fechaEntrada: "2026-11-29", fechaSalida: "2026-11-30", numero: "R-1" }
+  ];
+  const chocan = conflictosHabitacion({
+    habitacionId: "h1",
+    desde: "2026-11-29",
+    hasta: "2026-11-30",
+    hoy,
+    reservaciones: reservas
+  });
+  assert.equal(chocan.length, 1);
+  const sigue = conflictosHabitacion({
+    habitacionId: "h1",
+    desde: "2026-11-30",
+    hasta: "2026-12-01",
+    hoy,
+    reservaciones: reservas
+  });
+  assert.equal(sigue.length, 0);
+  assert.equal(nochesEntre("2026-11-29", "2026-11-29"), 1);
+  assert.equal(nochesEntre("2026-11-29", "2026-12-01"), 2);
+});
+
+test("mantenimiento y limpieza bloquean la entrada de hoy", () => {
+  const mant = puedeAsignarHabitacion({
+    habitacion: { id: "h1", estado: "mantenimiento" },
+    desde: hoy,
+    hasta: "2026-11-30",
+    hoy,
+    esCheckIn: true
+  });
+  assert.equal(mant.ok, false);
+  const limpia = puedeAsignarHabitacion({
+    habitacion: { id: "h1", estado: "limpieza" },
+    desde: hoy,
+    hasta: "2026-11-30",
+    hoy,
+    esCheckIn: true
+  });
+  assert.equal(limpia.ok, false);
+});
+
+test("cuenta con varios tickets, anticipo y abono", () => {
+  const cuenta = calcularCuenta({
+    estadiaId: "e1",
+    ventas: [
+      { id: "v1", estadiaId: "e1", estado: "cerrado", total: 125, tipoConsumo: "restaurante" },
+      { id: "v2", estadiaId: "e1", estado: "cerrado", total: 45, tipoConsumo: "bebidas" },
+      { id: "v3", estadiaId: "e1", estado: "cerrado", total: 350, tipoConsumo: "hospedaje" },
+      { id: "v4", estadiaId: "e1", estado: "anulado", total: 999 },
+      { id: "v9", estadiaId: "otra", estado: "pagado", total: 80 }
+    ],
+    consumos: [{ id: "v1", estadiaId: "e1", total: 125, estado: "cerrado" }],
+    movimientos: [
+      { id: "m1", estadiaId: "e1", tipo: "anticipo", monto: 100 },
+      { id: "m2", estadiaId: "e1", tipo: "abono", monto: 50 }
+    ]
+  });
+  assert.equal(cuenta.cargos.length, 3);
+  assert.equal(cuenta.totalCargos, 520);
+  assert.equal(cuenta.totalPagado, 150);
+  assert.equal(cuenta.saldoPendiente, 370);
+  assert.throws(() => validarMontoPago(371, cuenta.saldoPendiente), /supera/);
+  assert.equal(validarMontoPago(370, cuenta.saldoPendiente), 370);
+});
+
+test("cerrar ticket no cambia el saldo y anularlo sí", () => {
+  const base = { id: "v1", estadiaId: "e1", total: 100 };
+  const abierto = calcularCuenta({ estadiaId: "e1", ventas: [{ ...base, estado: "abierto" }] });
+  const cerrado = calcularCuenta({ estadiaId: "e1", ventas: [{ ...base, estado: "cerrado" }] });
+  const anulado = calcularCuenta({ estadiaId: "e1", ventas: [{ ...base, estado: "anulado" }] });
+  assert.equal(abierto.saldoPendiente, cerrado.saldoPendiente);
+  assert.equal(anulado.saldoPendiente, 0);
+});
+
+test("no cobra dos veces las mismas líneas", () => {
+  const carrito = [
+    { lineaId: "a", nombre: "Sopa", subtotal: 30 },
+    { lineaId: "b", nombre: "Agua", subtotal: 10 }
+  ];
+  const claves = carrito.map((l, index) => ({ ...l, index }));
+  const primero = validarLineasMesa(carrito, claves);
+  assert.equal(primero.restantes.length, 0);
+  assert.throws(() => validarLineasMesa([], claves), /ya fue/);
+  const parcial = validarLineasMesa(carrito, [claves[0]]);
+  assert.equal(parcial.restantes.length, 1);
+  assert.throws(() => validarLineasMesa(parcial.restantes, [claves[0]]), /ya fue/);
+});
+
+test("restaurante cobrado no incluye cargos de habitación", () => {
+  assert.equal(esIngresoRestauranteCobrado({ estado: "pagado", total: 40 }), true);
+  assert.equal(esIngresoRestauranteCobrado({ estado: "pagado", estadiaId: "e1", total: 40 }), false);
+  assert.equal(esIngresoRestauranteCobrado({ estado: "cargado_habitacion", total: 40 }), false);
+  assert.equal(esIngresoRestauranteCobrado({ estado: "cerrado", estadiaId: "e1", total: 40 }), false);
+});
+
+test("informe de WhatsApp no lleva datos del huésped", () => {
+  const texto = textoInformeHabitaciones({
+    habitaciones: [
+      { id: "1", numero: "101", estado: "disponible", tipo: "Doble", huesped: "Juan Perez", dpi: "1234567890101" },
+      { id: "2", numero: "102", estado: "ocupada", huesped: "Maria Lopez", telefono: "55551212" },
+      { id: "3", numero: "103", estado: "limpieza" }
+    ],
+    tipo: "general",
+    fechaTexto: "29/11/2026",
+    horaTexto: "21:00",
+    contexto: ctx
+  });
+  assert.match(texto, /GRAN MONTANA/);
+  assert.match(texto, /Habitación 101/);
+  assert.equal(texto.includes("Juan"), false);
+  assert.equal(texto.includes("Maria"), false);
+  assert.equal(texto.includes("1234567890101"), false);
+  assert.equal(texto.includes("55551212"), false);
+  assert.match(texto, /Disponibles: 1/);
+  assert.match(texto, /Ocupadas: 1/);
+});
+
+test("estado operativo no confunde ocupada con reservada", () => {
+  const habitacion = { id: "h1", estado: "disponible" };
+  const ocupada = estadoOperativoHabitacion(habitacion, {
+    hoy,
+    estadias: [{ id: "e1", habitacionId: "h1", estado: "abierta", fechaEntrada: hoy, fechaSalidaPrevista: "2026-11-30" }],
+    reservaciones: []
+  });
+  const reservada = estadoOperativoHabitacion(habitacion, {
+    hoy,
+    estadias: [],
+    reservaciones: [{ id: "r1", habitacionId: "h1", estado: "confirmada", fechaEntrada: hoy, fechaSalida: "2026-11-30" }]
+  });
+  assert.equal(ocupada, "ocupada");
+  assert.equal(reservada, "reservada");
+  assert.equal(cuentaEstadoPorSaldo({ saldoPendiente: 10, totalCargos: 10, totalPagado: 0, cerrada: false }), "pendiente_pago");
+  assert.equal(cuentaEstadoPorSaldo({ saldoPendiente: 0, totalCargos: 10, totalPagado: 10, cerrada: true }), "cerrada");
+  assert.equal(round2(1.005), 1.01);
+});
+
+test("anticipo en cero no hereda el de la reservación", () => {
+  const reserva = { anticipoMonto: 100, anticipoMovimientoId: "antres_1" };
+  const cero = resolverAnticipoCheckIn({ anticipoFormulario: { monto: 0 }, reserva });
+  assert.equal(cero.aplicarDeposito, false);
+  assert.equal(cero.montoNuevo, 0);
+  const igual = resolverAnticipoCheckIn({ anticipoFormulario: { monto: 100 }, reserva });
+  assert.equal(igual.aplicarDeposito, true);
+  assert.equal(igual.montoNuevo, 0);
+  const extra = resolverAnticipoCheckIn({ anticipoFormulario: { monto: 150 }, reserva });
+  assert.equal(extra.aplicarDeposito, true);
+  assert.equal(extra.montoNuevo, 50);
+});
+
+test("anular no fabrica un crédito por un cargo mayor al saldo", () => {
+  assert.throws(() => saldoTrasAnulacion({ totalCargos: 40, totalCreditos: 0, totalPagado: 0 }, 100), /no coincide/);
+  const saldo = saldoTrasAnulacion({ totalCargos: 100, totalCreditos: 0, totalPagado: 40 }, 100);
+  assert.equal(saldo.totalCargos, 0);
+  assert.equal(saldo.saldoPendiente, -40);
+});
+
+test("un pago revertido no cuenta como dinero recibido", () => {
+  const resumen = resumirMovimientos([
+    { id: "m1", tipo: "anticipo", monto: 100 },
+    { id: "m2", tipo: "abono", monto: 50 },
+    { id: "r1", tipo: "reversion", tipoOriginal: "anticipo", movimientoOriginalId: "m1", monto: 100 },
+    { id: "c1", tipo: "ajuste_credito", monto: 20 }
+  ]);
+  assert.equal(resumen.recibido, 50);
+  assert.equal(resumen.devoluciones, 100);
+  assert.equal(resumen.creditos, 20);
+  assert.equal(resumen.netoRecibido, -50);
+});
+
+test("una reserva futura no aparece como disponible ese día", () => {
+  const habitacion = { id: "h1", estado: "disponible", numero: "101" };
+  const contexto = {
+    hoy,
+    fecha: "2026-12-05",
+    estadias: [],
+    reservaciones: [{ id: "r1", habitacionId: "h1", estado: "confirmada", fechaEntrada: "2026-12-05", fechaSalida: "2026-12-08" }]
+  };
+  assert.equal(estadoHabitacionEnFecha(habitacion, contexto), "reservada");
+  assert.equal(estadoHabitacionEnFecha(habitacion, { ...contexto, fecha: hoy }), "disponible");
+  const texto = textoInformeHabitaciones({
+    habitaciones: [habitacion],
+    tipo: "general",
+    fechaTexto: "05/12/2026",
+    horaTexto: "10:00",
+    contexto
+  });
+  assert.match(texto, /Consulta de disponibilidad: 05\/12\/2026/);
+  assert.match(texto, /Reservadas: 1/);
+  assert.match(texto, /Disponibles: 0/);
+  assert.equal(texto.includes("huesped"), false);
+});
+
+test("la limpieza no se salta la revisión", () => {
+  assert.equal(siguienteEstadoLimpieza("pendiente", "iniciar").estado, "en_proceso");
+  assert.equal(siguienteEstadoLimpieza("en_proceso", "terminar").estado, "en_revision");
+  assert.equal(siguienteEstadoLimpieza("en_revision", "aprobar").estado, "terminada");
+  assert.equal(siguienteEstadoLimpieza("pendiente", "aprobar").ok, false);
+  assert.equal(puedeMarcarDisponible({ estado: "limpieza", limpiezaEstado: "en_revision" }), false);
+  assert.equal(puedeMarcarDisponible({ estado: "limpieza", limpiezaEstado: "terminada" }), true);
+  assert.equal(claveIndiceDocumento("dpi", "1234 5678"), "dpi_12345678");
+});
+
+test("el inventario exige cantidad y una referencia estable", () => {
+  assert.equal(validarCantidadInventario(2), 2);
+  assert.throws(() => validarCantidadInventario(0));
+  const venta = idMovimientoInventario({ ventaId: "v1", indice: 0, tipo: "venta" });
+  const repetido = idMovimientoInventario({ ventaId: "v1", indice: 0, tipo: "venta" });
+  const devolucion = idMovimientoInventario({ ventaId: "v1", indice: 0, tipo: "reembolso" });
+  assert.equal(venta, repetido);
+  assert.notEqual(venta, devolucion);
+  assert.equal(puedeDevolverInventario({ estado: "pagado", inventarioRevertido: false }), true);
+  assert.equal(puedeDevolverInventario({ estado: "reembolsado", inventarioRevertido: true }), false);
+});
+
+test("la regularización no duplica tareas ni toca habitaciones libres", () => {
+  const habitaciones = [
+    { id: "h9", estado: "limpieza", numero: "109" },
+    { id: "h2", estado: "disponible", numero: "102" }
+  ];
+  const primero = planRegularizacionLimpieza(habitaciones, []);
+  assert.deepEqual(primero.crear, [{ habitacionId: "h9", tareaId: "reg_h9", numero: "109" }]);
+  const segundo = planRegularizacionLimpieza(habitaciones, [{ id: "reg_h9", habitacionId: "h9", estado: "pendiente" }]);
+  assert.equal(segundo.crear.length, 0);
+  assert.equal(segundo.omitidas.length, 1);
+  const conTarea = planRegularizacionLimpieza(habitaciones, [{ id: "lim_x", habitacionId: "h9", estado: "en_proceso" }]);
+  assert.equal(conTarea.crear.length, 0);
+  const conEstadia = planRegularizacionLimpieza([{ id: "h9", estado: "limpieza", estadiaActivaId: "e1" }], []);
+  assert.equal(conEstadia.crear.length, 0);
+});

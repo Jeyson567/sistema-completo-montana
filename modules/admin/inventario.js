@@ -267,17 +267,34 @@ export const openInventarioModal = (item = null, tipoDefault = TIPOS.cocina) => 
     onSubmit: async (fd) => {
       const nombre = safeText(fd.get("nombre"));
       if (!nombre) throw new Error("Nombre obligatorio");
-      await saveInventarioItem(data?.id ?? null, {
+      const profile = getCurrentProfile();
+      const campos = {
         codigo: safeText(fd.get("codigo")),
         nombre,
         categoria: safeText(fd.get("categoria")),
-        stock: toNumber(fd.get("stock"), 0),
         stockMinimo: toNumber(fd.get("stockMinimo"), 0),
         costo: toNumber(fd.get("costo"), 0),
         unidad: safeText(fd.get("unidad")) || "unidades",
         tipoInventario: normalizeTipo(fd.get("tipoInventario")),
         activo: fd.get("activo") === "on"
-      });
+      };
+      const stockForm = toNumber(fd.get("stock"), 0);
+      if (data?.id) {
+        await saveInventarioItem(data.id, campos);
+        const delta = stockForm - toNumber(data.stock, 0);
+        if (Math.abs(delta) > 0.0001) {
+          await ajustarStockInventario({
+            inventarioId: data.id,
+            cantidad: Math.abs(delta),
+            tipoMovimiento: delta > 0 ? "entrada" : "salida",
+            motivo: "Corrección al editar el producto",
+            usuario: profile?.nombre ?? profile?.correo ?? "admin",
+            usuarioId: profile?.id || ""
+          });
+        }
+      } else {
+        await saveInventarioItem(null, { ...campos, stock: stockForm }, { id: profile?.id, nombre: profile?.nombre ?? "admin" });
+      }
       alertSuccess(data?.id ? "Actualizado" : "Creado");
     }
   });
@@ -300,7 +317,8 @@ const openStockModal = (item) => {
         cantidad: toNumber(fd.get("cantidad"), 0),
         tipoMovimiento: fd.get("tipoMovimiento"),
         motivo: safeText(fd.get("motivo")) || "Ajuste manual",
-        usuario
+        usuario,
+        usuarioId: profile?.id || ""
       });
       alertSuccess("Stock actualizado");
     }

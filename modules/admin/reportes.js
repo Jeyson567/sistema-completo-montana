@@ -1,5 +1,6 @@
 ﻿import { listenVentas } from "../../firebase/firestore.js";
 import { formatCurrency, escapeHtml } from "../../js/helpers.js";
+import { esIngresoRestauranteCobrado } from "../../js/hotel-logic.js";
 
 let ventasCache = [];
 let listenerStarted = false;
@@ -8,7 +9,7 @@ const render = () => {
   const resumen = document.getElementById("reportes-resumen");
   const tbody = document.getElementById("lista-reportes-ventas");
 
-  const pagadas = ventasCache.filter((v) => v?.estado === "pagado" || !v?.estado);
+  const pagadas = ventasCache.filter((v) => esIngresoRestauranteCobrado(v));
   const totalVentas = pagadas.reduce((s, v) => s + (Number(v.subtotal) || 0), 0);
   const totalPropinas = pagadas.reduce((s, v) => s + (Number(v.propina) || 0), 0);
   const totalGeneral = pagadas.reduce((s, v) => s + (Number(v.total) || 0), 0);
