@@ -23,6 +23,11 @@ import {
   puedeDevolverInventario,
   planRegularizacionLimpieza,
   validarCantidadInventario,
+  resolverFechasEstadia,
+  buscarRecepcion,
+  tarifaDeHabitacion,
+  separarCuentasEstadia,
+  alertaCliente,
   round2
 } from "../js/hotel-logic.js";
 
@@ -279,6 +284,42 @@ test("el inventario exige cantidad y una referencia estable", () => {
   assert.notEqual(venta, devolucion);
   assert.equal(puedeDevolverInventario({ estado: "pagado", inventarioRevertido: false }), true);
   assert.equal(puedeDevolverInventario({ estado: "reembolsado", inventarioRevertido: true }), false);
+});
+
+test("tres noches cruzan de mes y una noche sale al día siguiente", () => {
+  const tres = resolverFechasEstadia({ modo: "noches", entrada: "2026-11-29", noches: 3 });
+  assert.equal(tres.ok, true);
+  assert.equal(tres.salida, "2026-12-02");
+  assert.equal(tres.noches, 3);
+  const una = resolverFechasEstadia({ modo: "noches", entrada: "2026-12-31", noches: 1 });
+  assert.equal(una.salida, "2027-01-01");
+  const exactas = resolverFechasEstadia({ modo: "fechas", entrada: "2026-11-29", salida: "2026-12-02" });
+  assert.equal(exactas.noches, 3);
+  assert.equal(resolverFechasEstadia({ modo: "fechas", entrada: "2026-12-02", salida: "2026-11-29" }).ok, false);
+  assert.equal(tarifaDeHabitacion({ tarifa: 250, tarifaPersonalizada: 380 }), 380);
+  assert.equal(tarifaDeHabitacion({ tipo: "doble", tarifa: 0 }, { doble: 250 }), 250);
+});
+
+test("el buscador y las cuentas separadas usan los datos reales", () => {
+  const resultados = buscarRecepcion("ana", {
+    clientes: [{ id: "c1", nombre: "Ana Pérez", dpi: "123" }],
+    habitaciones: [{ id: "h1", numero: "101" }],
+    estadias: [{ id: "e1", numero: "H-00001", clienteNombre: "Ana" }],
+    reservaciones: []
+  });
+  assert.equal(resultados[0].tipo, "cliente");
+  const cuentas = separarCuentasEstadia({
+    estadia: { id: "e1" },
+    ventas: [
+      { estadiaId: "e1", tipoConsumo: "hospedaje", total: 300, estado: "abierto" },
+      { estadiaId: "e1", tipoConsumo: "restaurante", total: 80, estado: "abierto" }
+    ],
+    movimientos: [{ estadiaId: "e1", tipo: "abono", monto: 100, cuentaAplicada: "hospedaje" }]
+  });
+  assert.equal(cuentas.hospedaje.saldo, 200);
+  assert.equal(cuentas.restaurante.saldo, 80);
+  assert.equal(alertaCliente({ id: "c1", observaciones: "" }, { estadias: [] }).nivel, "limpia");
+  assert.equal(alertaCliente({ id: "c1", observaciones: "Llegó tarde" }, { estadias: [] }).nivel, "observacion");
 });
 
 test("la regularización no duplica tareas ni toca habitaciones libres", () => {

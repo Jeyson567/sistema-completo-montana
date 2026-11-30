@@ -26,6 +26,8 @@ import {
   normalizarChecklist,
   planRegularizacionLimpieza,
   puedeAsignarHabitacion,
+  intervaloHospedaje,
+  intervalosSolapan,
   rangoIncluyeFecha,
   resolverAnticipoCheckIn,
   round2,
@@ -223,6 +225,64 @@ export const guardarCliente = async ({ id = null, datos, usuario, existentes = [
 
 export const cambiarActivoCliente = async (id, activo) =>
   updateDoc(ref(COLECCIONES_HOTEL.clientes, id), { activo: !!activo, fechaActualizacion: serverTimestamp() });
+
+export const registrarIncidenciaCliente = async ({ clienteId, datos, usuario }) => {
+  const motivo = String(datos?.motivo || "").trim();
+  const descripcion = String(datos?.descripcion || "").trim();
+  exigir(clienteId, "Falta el cliente.");
+  exigir(motivo.length >= 3 && descripcion.length >= 3, "La incidencia necesita motivo y descripción.");
+  const clienteRef = ref(COLECCIONES_HOTEL.clientes, clienteId);
+  const incidencia = {
+    id: datos?.id || doc(col(COLECCIONES_HOTEL.clientes)).id,
+    estadiaId: String(datos?.estadiaId || ""),
+    motivo,
+    descripcion,
+    monto: Number(datos?.monto || 0) > 0 ? round2(datos.monto) : 0,
+    estado: "pendiente",
+    fecha: ahoraPartes().fecha,
+    hora: ahoraPartes().hora,
+    usuarioId: usuario?.uid || "",
+    usuarioNombre: usuario?.nombre || "hotel"
+  };
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(clienteRef);
+    exigir(snap.exists(), "El cliente no existe.");
+    const previas = Array.isArray(snap.data().incidencias) ? snap.data().incidencias : [];
+    if (previas.some((item) => item.id === incidencia.id)) return { id: incidencia.id, duplicado: true };
+    tx.update(clienteRef, { incidencias: [...previas, incidencia], fechaActualizacion: serverTimestamp() });
+    return { id: incidencia.id, duplicado: false };
+  });
+};
+
+export const resolverIncidenciaCliente = async ({ clienteId, incidenciaId, estado, resolucion, usuario }) => {
+  const siguiente = String(estado || "");
+  exigir(["en_revision", "confirmada", "resuelta", "descartada"].includes(siguiente), "Estado de incidencia no válido.");
+  const nota = String(resolucion || "").trim();
+  exigir(nota.length >= 3, "Escribe la resolución o el motivo del cambio.");
+  const clienteRef = ref(COLECCIONES_HOTEL.clientes, clienteId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(clienteRef);
+    exigir(snap.exists(), "El cliente no existe.");
+    const previas = Array.isArray(snap.data().incidencias) ? snap.data().incidencias : [];
+    const actual = previas.find((item) => item.id === incidenciaId);
+    exigir(actual, "La incidencia no está en el expediente.");
+    const partes = ahoraPartes();
+    const historial = Array.isArray(actual.historial) ? actual.historial : [];
+    const renovada = {
+      ...actual,
+      estado: siguiente,
+      resolucion: nota,
+      historial: [...historial, { estado: actual.estado, nota, fecha: partes.fecha, hora: partes.hora, usuarioId: usuario?.uid || "", usuarioNombre: usuario?.nombre || "hotel" }],
+      resueltoPor: usuario?.nombre || "hotel",
+      resueltoPorUid: usuario?.uid || ""
+    };
+    tx.update(clienteRef, {
+      incidencias: previas.map((item) => (item.id === incidenciaId ? renovada : item)),
+      fechaActualizacion: serverTimestamp()
+    });
+    return { id: incidenciaId };
+  });
+};
 
 export const guardarConfigHotel = async (datos) =>
   setDoc(
@@ -594,6 +654,7 @@ export const realizarCheckIn = async (input) => {
       noches,
       totalHospedaje,
       observaciones: String(input.observaciones || "").trim(),
+      alertaRevisada: input.alertaRevisada === true,
       estado: "abierta",
       cuentaEstado,
       totalCargos: totalHospedaje,
@@ -702,6 +763,7 @@ export const registrarMovimientoHotel = async ({
   metodoPago,
   referencia = "",
   observaciones = "",
+  cuentaAplicada = "",
   usuario
 }) => {
   exigir(movimientoId && estadiaId, "Faltan datos del pago.");
@@ -728,6 +790,7 @@ export const registrarMovimientoHotel = async ({
       metodoPago: String(metodoPago || "efectivo"),
       referencia: String(referencia || "").trim(),
       observaciones: String(observaciones || "").trim(),
+      cuentaAplicada: ["hospedaje", "restaurante"].includes(cuentaAplicada) ? cuentaAplicada : "",
       usuarioId: usuario?.uid || "",
       usuarioNombre: usuario?.nombre || "hotel",
       fecha: partes.fecha,
@@ -1090,6 +1153,148 @@ export const realizarCheckout = async ({
       });
     }
     return { duplicado: false, saldo, limpieza: true, ticketAjuste };
+  });
+};
+
+export const trasladarHabitacion = async ({ estadiaId, habitacionNuevaId, motivo, confirmarTarifa = false, usuario }) => {
+  exigir(estadiaId && habitacionNuevaId, "Indica la estadía y la habitación nueva.");
+  exigir(String(motivo || "").trim().length >= 3, "Escribe el motivo del traslado.");
+  const estadiaRef = ref(COLECCIONES_HOTEL.estadias, estadiaId);
+  const nuevaRef = ref(colecciones.habitaciones, habitacionNuevaId);
+  return runTransaction(db, async (tx) => {
+    const estadiaSnap = await tx.get(estadiaRef);
+    exigir(estadiaSnap.exists(), "La estadía no existe.");
+    const estadia = estadiaSnap.data();
+    exigir(estadia.estado === "abierta", "Solo se traslada una estadía abierta.");
+    exigir(estadia.habitacionId !== habitacionNuevaId, "El huésped ya está en esa habitación.");
+    const anteriorRef = ref(colecciones.habitaciones, estadia.habitacionId);
+    const [anteriorSnap, nuevaSnap, usuarioSnap] = await Promise.all([
+      tx.get(anteriorRef),
+      tx.get(nuevaRef),
+      tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"))
+    ]);
+    exigir(anteriorSnap.exists() && nuevaSnap.exists(), "No se encontró una de las habitaciones.");
+    const perfil = usuarioSnap.exists() ? usuarioSnap.data() : {};
+    exigir(perfil.activo === true && ["admin", "caja"].includes(perfil.rol), "No tienes permiso para trasladar.");
+    const nueva = { id: nuevaSnap.id, ...nuevaSnap.data() };
+    const hoy = hoyISO();
+    const desde = String(estadia.fechaEntrada || "") > hoy ? estadia.fechaEntrada : hoy;
+    const disponibilidad = puedeAsignarHabitacion({
+      habitacion: nueva,
+      desde,
+      hasta: estadia.fechaSalidaPrevista,
+      hoy,
+      estadias: [],
+      reservaciones: [],
+      esCheckIn: true
+    });
+    exigir(disponibilidad.ok, disponibilidad.mensaje || "La habitación nueva no está disponible.");
+    const rango = intervaloHospedaje(desde, estadia.fechaSalidaPrevista);
+    const ocupada = periodosDe(nueva).some((item) => {
+      if (!item || item.id === estadiaId || ["cerrada", "cancelada"].includes(item.estado)) return false;
+      return intervalosSolapan(rango, intervaloHospedaje(item.desde, item.hasta));
+    });
+    exigir(!ocupada, "La habitación nueva ya tiene una ocupación en esas fechas.");
+    const tarifaNueva = round2(
+      nueva.tarifaPersonalizada !== undefined && nueva.tarifaPersonalizada !== null && nueva.tarifaPersonalizada !== ""
+        ? Number(nueva.tarifaPersonalizada)
+        : Number(nueva.tarifa || 0)
+    );
+    const tarifaAnterior = round2(estadia.tarifa || 0);
+    if (tarifaNueva !== tarifaAnterior) exigir(confirmarTarifa === true, "La tarifa cambia. Confirma el traslado para aplicar la tarifa de la habitación nueva.");
+    const marca = `tras_${estadiaId}_${habitacionNuevaId}`;
+    if (estadia.ultimoTrasladoId === marca) return { duplicado: true, id: estadiaId };
+    const partes = ahoraPartes();
+    const limpiezaId = `limtras_${estadiaId}_${habitacionNuevaId}`;
+    const limpiezaRef = ref(COLECCIONES_HOTEL.limpieza, limpiezaId);
+    const limpiezaSnap = await tx.get(limpiezaRef);
+    const checklistSnap = await tx.get(ref(colecciones.configuracion, "limpieza"));
+    const checklist = normalizarChecklist(checklistSnap.exists() ? checklistSnap.data()?.tareas : null).map((item) => ({
+      id: item.id,
+      nombre: item.nombre,
+      lista: false
+    }));
+    const anterior = anteriorSnap.data();
+    const periodosAnteriores = periodosDe(anterior).map((item) =>
+      item.id === estadiaId ? { ...item, estado: "cerrada", hasta: desde } : item
+    );
+    const periodosNuevos = [
+      ...periodosDe(nueva).filter((item) => item.id !== estadiaId),
+      { id: estadiaId, tipo: "estadia", desde, hasta: estadia.fechaSalidaPrevista, estado: "abierta" }
+    ];
+    const historial = Array.isArray(estadia.traslados) ? estadia.traslados : [];
+    tx.update(estadiaRef, {
+      habitacionId: habitacionNuevaId,
+      habitacionNumero: nueva.numero || "",
+      tarifa: tarifaNueva,
+      ultimoTrasladoId: marca,
+      traslados: [
+        ...historial,
+        {
+          id: marca,
+          habitacionAnteriorId: estadia.habitacionId,
+          habitacionAnteriorNumero: estadia.habitacionNumero || "",
+          habitacionNuevaId,
+          habitacionNuevaNumero: nueva.numero || "",
+          tarifaAnterior,
+          tarifaNueva,
+          motivo: String(motivo).trim(),
+          fecha: partes.fecha,
+          hora: partes.hora,
+          usuarioId: usuario?.uid || "",
+          usuarioNombre: perfil.nombre || usuario?.nombre || "hotel"
+        }
+      ],
+      fechaActualizacion: serverTimestamp()
+    });
+    tx.update(anteriorRef, {
+      estado: "limpieza",
+      limpiezaEstado: "pendiente",
+      limpiezaTareaId: limpiezaId,
+      estadiaActivaId: deleteField(),
+      clienteId: deleteField(),
+      huesped: "",
+      fechaIngreso: "",
+      fechaSalida: "",
+      periodos: periodosAnteriores,
+      ocupacionVersion: Number(anterior.ocupacionVersion || 0) + 1,
+      fechaActualizacion: serverTimestamp()
+    });
+    tx.update(nuevaRef, {
+      estado: "ocupada",
+      estadiaActivaId: estadiaId,
+      clienteId: estadia.clienteId || "",
+      huesped: estadia.clienteNombre || "",
+      fechaIngreso: estadia.fechaEntrada || "",
+      fechaSalida: estadia.fechaSalidaPrevista || "",
+      periodos: periodosNuevos,
+      ocupacionVersion: Number(nueva.ocupacionVersion || 0) + 1,
+      fechaActualizacion: serverTimestamp()
+    });
+    if (!limpiezaSnap.exists()) {
+      tx.set(limpiezaRef, {
+        habitacionId: estadia.habitacionId,
+        habitacionNumero: estadia.habitacionNumero || "",
+        estadiaId,
+        estado: "pendiente",
+        responsableId: "",
+        responsableNombre: "",
+        responsableUsuarioId: "",
+        prioridad: "normal",
+        observaciones: "Traslado de huésped",
+        checklist,
+        danos: "",
+        inicio: "",
+        fin: "",
+        inicioMillis: 0,
+        finMillis: 0,
+        fecha: partes.fecha,
+        hora: partes.hora,
+        creadoPor: perfil.nombre || usuario?.nombre || "hotel",
+        fechaRegistro: serverTimestamp()
+      });
+    }
+    return { duplicado: false, id: estadiaId, tarifaAnterior, tarifaNueva };
   });
 };
 

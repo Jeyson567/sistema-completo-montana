@@ -7,7 +7,7 @@ export const ESTADOS_HABITACION = ["disponible", "ocupada", "reservada", "limpie
 export const ESTADOS_RESERVA = ["pendiente", "confirmada", "cancelada", "convertida", "no_presentada"];
 export const ESTADOS_TICKET_CARGO = new Set(["abierto", "cerrado", "pagado", "cargado_habitacion"]);
 export const TIPOS_PAGO = new Set(["anticipo", "abono", "pago", "liquidacion"]);
-export const METODOS_PAGO_BASE = ["efectivo", "transferencia", "tarjeta"];
+export const METODOS_PAGO_BASE = ["efectivo", "transferencia", "tarjeta", "tarjeta_debito", "tarjeta_credito", "deposito"];
 
 export const round2 = (value) => {
   const n = Number(value);
@@ -45,6 +45,27 @@ export const sumarDiasISO = (iso, dias) => {
 };
 
 /** Noches entre llegada y salida. El día de salida no se cobra. Misma fecha = 1 (day use). */
+/** La salida es la entrada más N noches. Una noche termina al día siguiente. */
+export const salidaPorNoches = (entrada, noches) => {
+  const cantidad = Number(noches);
+  if (!parseISOFecha(entrada) || !Number.isInteger(cantidad) || cantidad < 1) return "";
+  return sumarDiasISO(entrada, cantidad);
+};
+
+export const resolverFechasEstadia = ({ modo = "noches", entrada, noches, salida } = {}) => {
+  const llegada = String(entrada || "").trim();
+  if (!parseISOFecha(llegada)) return { ok: false, error: "La fecha de entrada no es válida." };
+  if (modo === "fechas") {
+    const fin = String(salida || "").trim();
+    const cantidad = nochesEntre(llegada, fin);
+    if (cantidad === null) return { ok: false, error: "La salida no puede ser anterior a la entrada." };
+    return { ok: true, entrada: llegada, salida: fin, noches: cantidad, modo: "fechas" };
+  }
+  const cantidad = Number(noches);
+  if (!Number.isInteger(cantidad) || cantidad < 1) return { ok: false, error: "Indica al menos una noche." };
+  return { ok: true, entrada: llegada, salida: sumarDiasISO(llegada, cantidad), noches: cantidad, modo: "noches" };
+};
+
 export const nochesEntre = (entrada, salida) => {
   const inicio = parseISOFecha(entrada);
   const fin = parseISOFecha(salida);
@@ -665,3 +686,104 @@ export const minutosEntre = (inicio, fin) => {
 
 export const formatearCorrelativo = (numero, prefijo, ancho = 5) =>
   `${prefijo}${String(numero).padStart(ancho, "0")}`;
+
+export const tarifaDeHabitacion = (habitacion, tarifasPorTipo = {}) => {
+  if (habitacion && habitacion.tarifaPersonalizada !== undefined && habitacion.tarifaPersonalizada !== null && habitacion.tarifaPersonalizada !== "") {
+    const personal = Number(habitacion.tarifaPersonalizada);
+    if (Number.isFinite(personal) && personal >= 0) return round2(personal);
+  }
+  const propia = Number(habitacion?.tarifa);
+  if (Number.isFinite(propia) && propia > 0) return round2(propia);
+  const tipo = String(habitacion?.tipo || "").trim().toLowerCase();
+  const delTipo = Number(tarifasPorTipo?.[tipo] ?? tarifasPorTipo?.[habitacion?.tipo]);
+  return Number.isFinite(delTipo) && delTipo > 0 ? round2(delTipo) : 0;
+};
+
+export const agruparHabitacionesPorPiso = (habitaciones = []) => {
+  const grupos = new Map();
+  for (const habitacion of habitaciones || []) {
+    const piso = String(habitacion?.piso || "").trim() || "Sin piso";
+    if (!grupos.has(piso)) grupos.set(piso, []);
+    grupos.get(piso).push(habitacion);
+  }
+  return [...grupos.entries()]
+    .sort((a, b) => compararNumeroHabitacion(a[0] === "Sin piso" ? "9999" : a[0], b[0] === "Sin piso" ? "9999" : b[0]))
+    .map(([piso, items]) => ({
+      piso,
+      habitaciones: [...items].sort((a, b) => compararNumeroHabitacion(a.numero, b.numero))
+    }));
+};
+
+export const buscarRecepcion = (texto, fuentes = {}) => {
+  const crudo = String(texto || "").trim();
+  const q = normalizarNombre(crudo);
+  const doc = normalizarDocumento(crudo);
+  const tel = normalizarTelefono(crudo);
+  if (crudo.length < 2) return [];
+  const salida = [];
+  const agregar = (tipo, id, titulo, detalle) => {
+    if (salida.length < 12) salida.push({ tipo, id, titulo, detalle });
+  };
+  for (const cliente of fuentes.clientes || []) {
+    const nombre = normalizarNombre(`${cliente.nombre || ""} ${cliente.nombreCompleto || ""}`);
+    const documentos = [cliente.dpi, cliente.pasaporte, cliente.nit].map(normalizarDocumento).filter(Boolean);
+    const telefonos = normalizarTelefono(`${cliente.telefono || ""}${cliente.whatsapp || ""}`);
+    const coincide =
+      (q && nombre.includes(q)) ||
+      (doc.length >= 3 && documentos.some((valor) => valor.includes(doc))) ||
+      (tel.length >= 4 && telefonos.includes(tel));
+    if (coincide) agregar("cliente", cliente.id, cliente.nombre || "Cliente", cliente.dpi || cliente.telefono || "Expediente");
+  }
+  for (const habitacion of fuentes.habitaciones || []) {
+    if (q && normalizarNombre(String(habitacion.numero || "")).includes(q)) {
+      agregar("habitacion", habitacion.id, `Habitación ${habitacion.numero || ""}`, habitacion.tipo || habitacion.piso || "");
+    }
+  }
+  for (const estadia of fuentes.estadias || []) {
+    const codigo = normalizarNombre(estadia.numero || "");
+    if (q && codigo && codigo.includes(q)) agregar("estadia", estadia.id, estadia.numero, estadia.clienteNombre || estadia.habitacionNumero || "");
+  }
+  for (const reserva of fuentes.reservaciones || []) {
+    const codigo = normalizarNombre(reserva.numero || "");
+    if (q && codigo && codigo.includes(q)) agregar("reservacion", reserva.id, reserva.numero, reserva.estado || "");
+  }
+  return salida;
+};
+
+export const alertaCliente = (cliente, { estadias = [] } = {}) => {
+  const incidencias = Array.isArray(cliente?.incidencias) ? cliente.incidencias : [];
+  const abiertas = incidencias.filter((item) => item && !["resuelta", "descartada"].includes(item.estado));
+  const deuda = (estadias || []).some(
+    (item) => item?.clienteId === cliente?.id && item.estado === "cerrada" && Number(item.saldoPendiente) > 0.009
+  );
+  if (deuda) return { nivel: "deuda", texto: "Tiene una estadía cerrada con saldo pendiente." };
+  if (abiertas.some((item) => item.estado === "confirmada")) return { nivel: "confirmada", texto: "Tiene una incidencia confirmada." };
+  if (abiertas.some((item) => item.estado === "en_revision" || item.estado === "pendiente")) {
+    return { nivel: "revision", texto: "Tiene una incidencia en revisión." };
+  }
+  if (String(cliente?.observaciones || "").trim()) return { nivel: "observacion", texto: "Tiene observaciones en el expediente." };
+  return { nivel: "limpia", texto: "Sin incidencias pendientes." };
+};
+
+export const separarCuentasEstadia = ({ estadia, ventas = [], movimientos = [] } = {}) => {
+  const cargos = (ventas || []).filter(
+    (venta) => venta?.estadiaId === estadia?.id && !["anulado", "reembolsado", "cancelado"].includes(String(venta.estado || ""))
+  );
+  const suma = (lista) => round2(lista.reduce((total, venta) => total + Number(venta.total || 0), 0));
+  const hospedaje = suma(cargos.filter((venta) => venta.tipoConsumo === "hospedaje"));
+  const restaurante = suma(cargos.filter((venta) => venta.tipoConsumo !== "hospedaje"));
+  const pagos = (movimientos || []).filter((mov) => mov?.estadiaId === estadia?.id);
+  const revertidos = new Set(pagos.filter((mov) => mov.tipo === "reversion").map((mov) => mov.movimientoOriginalId).filter(Boolean));
+  const validos = pagos.filter((mov) => TIPOS_PAGO.has(mov.tipo) && !revertidos.has(mov.id));
+  const pagado = (cuenta) =>
+    round2(validos.filter((mov) => mov.cuentaAplicada === cuenta).reduce((total, mov) => total + Number(mov.monto || 0), 0));
+  const sinClasificar = round2(validos.filter((mov) => !mov.cuentaAplicada).reduce((total, mov) => total + Number(mov.monto || 0), 0));
+  const pagadoH = pagado("hospedaje");
+  const pagadoR = pagado("restaurante");
+  return {
+    hospedaje: { cargos: hospedaje, pagado: pagadoH, saldo: round2(hospedaje - pagadoH) },
+    restaurante: { cargos: restaurante, pagado: pagadoR, saldo: round2(restaurante - pagadoR) },
+    sinClasificar,
+    consolidado: round2(hospedaje + restaurante - pagadoH - pagadoR - sinClasificar)
+  };
+};
