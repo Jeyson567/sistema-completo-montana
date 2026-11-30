@@ -26,6 +26,7 @@ import {
   resolverFechasEstadia,
   buscarRecepcion,
   tarifaDeHabitacion,
+  clasificarHabitacionEnIntervalo,
   separarCuentasEstadia,
   alertaCliente,
   round2
@@ -299,6 +300,38 @@ test("tres noches cruzan de mes y una noche sale al día siguiente", () => {
   assert.equal(resolverFechasEstadia({ modo: "fechas", entrada: "2026-12-02", salida: "2026-11-29" }).ok, false);
   assert.equal(tarifaDeHabitacion({ tarifa: 250, tarifaPersonalizada: 380 }), 380);
   assert.equal(tarifaDeHabitacion({ tipo: "doble", tarifa: 0 }, { doble: 250 }), 250);
+});
+
+test("una ocupación parcial no deja la habitación disponible", () => {
+  const base = { id: "h1", estado: "disponible", numero: "101" };
+  const contexto = {
+    desde: "2026-11-30",
+    hasta: "2026-12-03",
+    hoy: "2026-11-30",
+    estadias: [{ id: "e1", habitacionId: "h1", estado: "abierta", fechaEntrada: "2026-11-28", fechaSalidaPrevista: "2026-12-01" }],
+    reservaciones: []
+  };
+  assert.equal(clasificarHabitacionEnIntervalo(base, contexto), "ocupada");
+  assert.equal(
+    clasificarHabitacionEnIntervalo(base, {
+      ...contexto,
+      estadias: [],
+      reservaciones: [{ id: "r1", habitacionId: "h1", estado: "confirmada", fechaEntrada: "2026-12-02", fechaSalida: "2026-12-04" }]
+    }),
+    "reservada"
+  );
+  assert.equal(clasificarHabitacionEnIntervalo({ ...base, estado: "limpieza" }, { ...contexto, estadias: [], reservaciones: [] }), "limpieza");
+  assert.equal(clasificarHabitacionEnIntervalo(base, { ...contexto, estadias: [], reservaciones: [] }), "disponible");
+  assert.equal(
+    clasificarHabitacionEnIntervalo(base, {
+      desde: "2026-12-01",
+      hasta: "2026-12-03",
+      hoy: "2026-11-30",
+      estadias: [{ id: "e1", habitacionId: "h1", estado: "abierta", fechaEntrada: "2026-11-28", fechaSalidaPrevista: "2026-12-01" }],
+      reservaciones: []
+    }),
+    "disponible"
+  );
 });
 
 test("el buscador y las cuentas separadas usan los datos reales", () => {

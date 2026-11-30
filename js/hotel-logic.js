@@ -307,6 +307,27 @@ export const estadoHabitacionEnFecha = (habitacion, contexto = {}) => {
 
 export const estadoOperativoHabitacion = (habitacion, contexto = {}) => estadoHabitacionEnFecha(habitacion, contexto);
 
+/** Estado de una habitación para todo el intervalo. La salida no ocupa una noche más. */
+export const clasificarHabitacionEnIntervalo = (habitacion, contexto = {}) => {
+  const estado = normalizarEstadoHabitacion(habitacion?.estado);
+  if (estado === "mantenimiento") return "mantenimiento";
+  if (estado === "limpieza") return "limpieza";
+  const conflictos = conflictosHabitacion({
+    habitacionId: habitacion?.id,
+    desde: contexto.desde,
+    hasta: contexto.hasta,
+    hoy: contexto.hoy,
+    estadias: contexto.estadias || [],
+    reservaciones: contexto.reservaciones || [],
+    excluirReservacionId: contexto.excluirReservacionId || null,
+    excluirEstadiaId: contexto.excluirEstadiaId || null
+  });
+  if (conflictos.some((item) => item.tipo === "estadia")) return "ocupada";
+  if (conflictos.some((item) => item.tipo === "reservacion")) return "reservada";
+  if (conflictos.length) return "ocupada";
+  return "disponible";
+};
+
 export const cuentaComoCargoHotel = (venta) => {
   if (!venta?.estadiaId) return false;
   const estado = String(venta.estado ?? "");

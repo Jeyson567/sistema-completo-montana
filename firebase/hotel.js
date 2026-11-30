@@ -325,6 +325,7 @@ export const crearReservacion = async ({
   tarifa = 0,
   anticipo = null,
   observaciones = "",
+  huespedesAdicionales = [],
   estado = "confirmada",
   usuario
 }) => {
@@ -388,6 +389,9 @@ export const crearReservacion = async ({
       anticipoAplicadoA: "",
       anticipoReversionId: "",
       observaciones: String(observaciones || "").trim(),
+      huespedesAdicionales: (huespedesAdicionales || [])
+        .map((item) => ({ nombre: String(item?.nombre || item || "").trim() }))
+        .filter((item) => item.nombre),
       estado,
       creadoPor: usuario?.nombre || "hotel",
       creadoPorUid: usuario?.uid || "",
@@ -536,7 +540,21 @@ export const realizarCheckIn = async (input) => {
     if (reservaSnap) {
       exigir(reservaSnap.exists(), "La reservación no existe.");
       exigir(["pendiente", "confirmada"].includes(reserva.estado), "La reservación no está vigente.");
-      exigir(reserva.habitacionId === input.habitacionId, "La reservación es de otra habitación.");
+    }
+    const cambiaHabitacion = Boolean(reserva && reserva.habitacionId !== input.habitacionId);
+    const cambianFechas = Boolean(
+      reserva && (reserva.fechaEntrada !== input.fechaEntrada || reserva.fechaSalida !== input.fechaSalidaPrevista)
+    );
+    const cambiaTarifa = Boolean(reserva && round2(reserva.tarifa || 0) !== round2(input.tarifa));
+    if (cambiaHabitacion || cambianFechas || cambiaTarifa) {
+      exigir(input.cambiosConfirmados === true, "Confirma los cambios de la reservación antes de hacer el check-in.");
+    }
+    const anteriorSnap = cambiaHabitacion ? await tx.get(ref(colecciones.habitaciones, reserva.habitacionId)) : null;
+    if (cambiaHabitacion) exigir(anteriorSnap.exists(), "No se encontró la habitación original de la reservación.");
+    if (cambiaTarifa) {
+      const perfilSnap = await tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"));
+      const rolReal = perfilSnap.exists() ? perfilSnap.data()?.rol : "";
+      exigir(perfilSnap.exists() && perfilSnap.data()?.activo === true && rolReal === "admin", "Solo administración puede cambiar la tarifa acordada.");
     }
     const formularioAnticipo = input.anticipo && typeof input.anticipo === "object" ? input.anticipo : { monto: 0 };
     const decision = resolverAnticipoCheckIn({ anticipoFormulario: formularioAnticipo, reserva });
@@ -641,6 +659,7 @@ export const realizarCheckIn = async (input) => {
       clienteTelefono: cliente.telefono || cliente.whatsapp || "",
       habitacionId: input.habitacionId,
       habitacionNumero: habitacion.numero ?? "",
+      habitacionPiso: habitacion.piso || "",
       reservacionId: input.reservacionId || "",
       huespedesAdicionales: adicionales,
       cantidadHuespedes,
@@ -671,10 +690,47 @@ export const realizarCheckIn = async (input) => {
       fechaRegistro: serverTimestamp()
     });
     if (reservaRef) {
+      const historial = Array.isArray(reserva.historial) ? reserva.historial : [];
+      const cambio =
+        cambiaHabitacion || cambianFechas || cambiaTarifa
+          ? {
+              fecha: partes.fecha,
+              hora: partes.hora,
+              usuarioId: usuario?.uid || "",
+              usuarioNombre: usuario?.nombre || "hotel",
+              habitacionAnteriorId: reserva.habitacionId || "",
+              habitacionAnteriorNumero: reserva.habitacionNumero || "",
+              habitacionNuevaId: input.habitacionId,
+              fechaEntradaAnterior: reserva.fechaEntrada || "",
+              fechaSalidaAnterior: reserva.fechaSalida || "",
+              fechaEntradaNueva: input.fechaEntrada,
+              fechaSalidaNueva: input.fechaSalidaPrevista,
+              tarifaAnterior: round2(reserva.tarifa || 0),
+              tarifaNueva: tarifa
+            }
+          : null;
       tx.update(reservaRef, {
         estado: "convertida",
         estadiaId: requestId,
         ...(depositoAplicado ? { anticipoAplicadoA: requestId } : {}),
+        ...(cambio ? { historial: [...historial, cambio] } : {}),
+        fechaActualizacion: serverTimestamp()
+      });
+    }
+    if (cambiaHabitacion) {
+      const anterior = anteriorSnap.data();
+      const periodosAnteriores = periodosDe(anterior).map((item) =>
+        item.id === input.reservacionId ? { ...item, estado: "convertida" } : item
+      );
+      tx.update(ref(colecciones.habitaciones, reserva.habitacionId), {
+        periodos: periodosAnteriores,
+        estado: estadoTrasPeriodos(
+          anterior.estado === "reservada" ? "disponible" : anterior.estado,
+          reserva.habitacionId,
+          periodosAnteriores,
+          hoy
+        ),
+        ocupacionVersion: Number(anterior.ocupacionVersion || 0) + 1,
         fechaActualizacion: serverTimestamp()
       });
     }

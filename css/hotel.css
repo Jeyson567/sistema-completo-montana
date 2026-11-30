@@ -111,6 +111,18 @@
   line-height: 1.35;
 }
 
+.gm-cal {
+  display: grid;
+  grid-template-columns: 92px repeat(7, minmax(36px, 1fr));
+  gap: 3px;
+  align-items: center;
+  font-size: 0.72rem;
+}
+.gm-cal b { font-weight: 700; }
+.gm-dia { height: 22px; border-radius: 6px; display: block; }
+.gm-fold { border-top: 1px solid #e3dac8; padding-top: 0.6rem; }
+.gm-fold summary { cursor: pointer; font-weight: 700; color: #172b2a; }
+
 .gm-resumen {
   border: 1px solid #e3dac8;
   background: #f7f4ee;
