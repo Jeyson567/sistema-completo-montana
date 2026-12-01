@@ -21,6 +21,26 @@ export const parseISOFecha = (iso) => {
   return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
 };
 
+/** Fecha de calendario. Una hora o un timestamp no alarga la ocupación a otro día. */
+export const fechaCampo = (value) => {
+  if (!value) return "";
+  if (typeof value === "string") {
+    const iso = value.trim().slice(0, 10);
+    return parseISOFecha(iso) ? iso : "";
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const y = value.getUTCFullYear();
+    const m = String(value.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(value.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof value === "object" && typeof value.toDate === "function") return fechaCampo(value.toDate());
+  if (typeof value === "object" && Number.isFinite(Number(value.seconds))) {
+    return fechaCampo(new Date(Number(value.seconds) * 1000));
+  }
+  return "";
+};
+
 export const hoyISO = (date = new Date()) => {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -163,12 +183,13 @@ export const evaluarCliente = (input, existentes = [], excluirId = null) => {
 
 const finEstadia = (estadia, hoy) => {
   if (!estadia) return "";
+  const entrada = fechaCampo(estadia.fechaEntrada);
   if (estadia.estado === "abierta") {
-    const prevista = estadia.fechaSalidaPrevista;
+    const prevista = fechaCampo(estadia.fechaSalidaPrevista);
     if (prevista && hoy && prevista > hoy) return prevista;
-    return sumarDiasISO(hoy || estadia.fechaEntrada, 1);
+    return sumarDiasISO(hoy || entrada, 1);
   }
-  return estadia.fechaSalidaReal || estadia.fechaSalidaPrevista || estadia.fechaEntrada;
+  return fechaCampo(estadia.fechaSalidaReal) || fechaCampo(estadia.fechaSalidaPrevista) || entrada;
 };
 
 export const conflictosHabitacion = ({
@@ -251,11 +272,13 @@ export const puedeAsignarHabitacion = ({
   if (estado === "limpieza" && incluyeHoy) {
     return { ok: false, mensaje: "La habitación está en limpieza. Confírmala como disponible antes de ocuparla." };
   }
-  if (estado === "ocupada" && incluyeHoy && !esCheckIn) {
-    return { ok: false, mensaje: "La habitación está ocupada." };
-  }
-  if (estado === "ocupada" && esCheckIn && habitacion.estadiaActivaId && habitacion.estadiaActivaId !== excluirEstadiaId) {
-    return { ok: false, mensaje: "La habitación ya está ligada a otra estadía." };
+  if (esCheckIn && habitacion.estadiaActivaId && habitacion.estadiaActivaId !== excluirEstadiaId && incluyeHoy) {
+    const ligada = estadias.some(
+      (item) => item?.id === habitacion.estadiaActivaId && item.estado === "abierta" && rangoIncluyeFecha(item.fechaEntrada, finEstadia(item, hoy), hoy)
+    );
+    if (ligada || estado === "ocupada") {
+      return { ok: false, mensaje: "La habitación ya está ligada a otra estadía." };
+    }
   }
   return { ok: true, mensaje: "" };
 };
@@ -286,17 +309,15 @@ export const estadoHabitacionEnFecha = (habitacion, contexto = {}) => {
     (item) => item?.tipo === "estadia" && item.estado === "abierta" && cubreFecha(item.desde, item.hasta, fecha)
   );
   const reservada =
-    reservaciones.some(
-      (reserva) =>
-        reserva?.habitacionId === habitacion?.id &&
-        ["pendiente", "confirmada"].includes(reserva.estado) &&
-        cubreFecha(reserva.fechaEntrada, reserva.fechaSalida, fecha)
-    ) ||
+    reservaciones.some((reserva) => {
+      if (!reserva || !["pendiente", "confirmada"].includes(reserva.estado)) return false;
+      return tramosDeReserva(reserva, habitacion?.id).some((tramo) => cubreFecha(tramo.desde, tramo.hasta, fecha));
+    }) ||
     periodos.some(
       (item) =>
         item?.tipo === "reservacion" &&
         ["pendiente", "confirmada"].includes(item.estado) &&
-        cubreFecha(item.desde, item.hasta, fecha)
+        cubreFecha(fechaCampo(item.desde), fechaCampo(item.hasta), fecha)
     );
 
   if (esHoy && estado === "limpieza") return "limpieza";
@@ -311,7 +332,7 @@ export const estadoOperativoHabitacion = (habitacion, contexto = {}) => estadoHa
 export const clasificarHabitacionEnIntervalo = (habitacion, contexto = {}) => {
   const estado = normalizarEstadoHabitacion(habitacion?.estado);
   if (estado === "mantenimiento") return "mantenimiento";
-  if (estado === "limpieza") return "limpieza";
+  if (estado === "limpieza" && rangoIncluyeFecha(contexto.desde, contexto.hasta, contexto.hoy)) return "limpieza";
   const conflictos = conflictosHabitacion({
     habitacionId: habitacion?.id,
     desde: contexto.desde,
@@ -329,9 +350,11 @@ export const clasificarHabitacionEnIntervalo = (habitacion, contexto = {}) => {
 };
 
 const tramosDeReserva = (reserva, habitacionId) => {
+  const paralelas = Array.isArray(reserva?.habitaciones) ? reserva.habitaciones.filter((item) => item?.habitacionId === habitacionId) : [];
   const segmentos = Array.isArray(reserva?.segmentos) ? reserva.segmentos.filter((item) => item?.habitacionId === habitacionId) : [];
-  if (segmentos.length) return segmentos.map((item) => ({ desde: item.desde, hasta: item.hasta }));
-  if (reserva?.habitacionId === habitacionId) return [{ desde: reserva.fechaEntrada, hasta: reserva.fechaSalida }];
+  const propios = paralelas.length ? paralelas : segmentos;
+  if (propios.length) return propios.map((item) => ({ desde: fechaCampo(item.desde) || fechaCampo(reserva.fechaEntrada), hasta: fechaCampo(item.hasta) || fechaCampo(reserva.fechaSalida) }));
+  if (reserva?.habitacionId === habitacionId) return [{ desde: fechaCampo(reserva.fechaEntrada), hasta: fechaCampo(reserva.fechaSalida) }];
   return [];
 };
 
@@ -376,13 +399,29 @@ const bloquesDeHabitacion = (habitacion, contexto = {}) => {
   for (const periodo of habitacion?.periodos || []) {
     if (!periodo || ["cancelada", "cerrada", "convertida"].includes(periodo.estado)) continue;
     if (periodo.tipo === "estadia" && periodo.estado === "abierta") {
-      agregar({ tipo: "estadia", id: periodo.id, numero: "", desde: periodo.desde, hasta: periodo.hasta });
+      agregar({ tipo: "estadia", id: periodo.id, numero: "", desde: fechaCampo(periodo.desde), hasta: fechaCampo(periodo.hasta) });
     }
     if (periodo.tipo === "reservacion" && ["pendiente", "confirmada"].includes(periodo.estado)) {
-      agregar({ tipo: "reservacion", id: periodo.id, numero: "", desde: periodo.desde, hasta: periodo.hasta });
+      agregar({ tipo: "reservacion", id: periodo.id, numero: "", desde: fechaCampo(periodo.desde), hasta: fechaCampo(periodo.hasta) });
     }
   }
-  if (normalizarEstadoHabitacion(habitacion?.estado) === "mantenimiento") {
+  const legadoDesde = fechaCampo(habitacion?.fechaIngreso);
+  const legadoHasta = fechaCampo(habitacion?.fechaSalida);
+  const estadoPieza = normalizarEstadoHabitacion(habitacion?.estado);
+  const hayRegistro =
+    (contexto.reservaciones || []).some((reserva) => tramosDeReserva(reserva, id).length) ||
+    (contexto.estadias || []).some((estadia) => estadia?.habitacionId === id) ||
+    (habitacion?.periodos || []).length > 0;
+  if (!hayRegistro && legadoDesde && legadoHasta && (estadoPieza === "ocupada" || estadoPieza === "reservada")) {
+    agregar({
+      tipo: estadoPieza === "ocupada" ? "estadia" : "reservacion",
+      id: "legado",
+      numero: "",
+      desde: legadoDesde,
+      hasta: legadoHasta
+    });
+  }
+  if (estadoPieza === "mantenimiento") {
     agregar({ tipo: "mantenimiento", id: "mantenimiento", numero: "", desde: "1970-01-01", hasta: "9999-12-31" });
   }
   if (normalizarEstadoHabitacion(habitacion?.estado) === "limpieza" && hoy) {
@@ -466,6 +505,71 @@ export const proponerAlternativas = (habitaciones, desde, hasta, contexto = {}) 
     combinaciones: combinaciones.slice(0, 3),
     descubiertas
   };
+};
+
+export const capacidadDe = (habitacion) => {
+  const valor = Number(habitacion?.capacidad);
+  return Number.isFinite(valor) && valor > 0 ? Math.floor(valor) : 1;
+};
+
+const fichaPieza = (habitacion, contexto) => ({
+  habitacionId: habitacion.id,
+  numero: habitacion.numero || "",
+  piso: habitacion.piso || "",
+  tipo: habitacion.tipo || "",
+  capacidad: capacidadDe(habitacion),
+  tarifa: tarifaDeHabitacion(habitacion, contexto.tarifasPorTipo || {})
+});
+
+/** Varias habitaciones libres, las menos posibles, sin tocar reservas confirmadas. */
+const combinarPorCapacidad = (completas, personas, contexto) => {
+  const piezas = completas
+    .map((item) => fichaPieza(item.habitacion, contexto))
+    .sort((a, b) => b.capacidad - a.capacidad || String(a.numero).localeCompare(String(b.numero), "es", { numeric: true }));
+  const grupos = [];
+  const firmas = new Set();
+  const buscar = (inicio, elegidas, suma) => {
+    if (grupos.length >= 8 || elegidas.length > 4) return;
+    if (elegidas.length >= 2 && suma >= personas) {
+      const firma = elegidas.map((item) => item.habitacionId).join(",");
+      if (!firmas.has(firma)) {
+        firmas.add(firma);
+        grupos.push({ habitaciones: elegidas.slice(), capacidad: suma, personas });
+      }
+      return;
+    }
+    for (let indice = inicio; indice < piezas.length && elegidas.length < 4; indice += 1) {
+      buscar(indice + 1, elegidas.concat(piezas[indice]), suma + piezas[indice].capacidad);
+    }
+  };
+  buscar(0, [], 0);
+  grupos.sort((a, b) => a.habitaciones.length - b.habitaciones.length || b.capacidad - a.capacidad);
+  return grupos.slice(0, 3);
+};
+
+export const proponerAlojamiento = (habitaciones, desde, hasta, personas = 1, contexto = {}) => {
+  const cantidad = Math.max(1, Number(personas) || 1);
+  const base = proponerAlternativas(habitaciones, desde, hasta, contexto);
+  const conCupo = (item) => ({ ...item, capacidad: capacidadDe(item.habitacion), cabe: capacidadDe(item.habitacion) >= cantidad });
+  const completas = base.completas.map(conCupo);
+  const parciales = base.parciales.map(conCupo);
+  return {
+    ...base,
+    personas: cantidad,
+    completas,
+    parciales,
+    suficientes: completas.filter((item) => item.cabe),
+    pequenas: completas.filter((item) => !item.cabe),
+    grupos: combinarPorCapacidad(base.completas, cantidad, contexto)
+  };
+};
+
+/** La diferencia se calcula solo sobre las noches que faltan. Lo ya cobrado no cambia. */
+export const diferenciaTraslado = ({ tarifaActual = 0, tarifaNueva = 0, desde, hasta, hoy }) => {
+  const inicio = hoy && desde && hoy > desde ? hoy : desde;
+  const noches = nochesEntre(inicio, hasta) || 0;
+  const diferenciaNoche = round2(Number(tarifaNueva || 0) - Number(tarifaActual || 0));
+  return { noches, diferenciaNoche, total: round2(noches * diferenciaNoche), desde: inicio, hasta };
 };
 
 export const resumenEstadoHabitacion = (habitacion, contexto = {}) => {
@@ -688,6 +792,44 @@ export const textoInformeHabitaciones = ({ habitaciones = [], tipo = "general", 
 };
 
 export const urlWhatsapp = (texto) => `https://wa.me/?text=${encodeURIComponent(texto)}`;
+
+/** Abre el chat de una persona. No confirma que el mensaje se haya entregado. */
+export const enlaceWhatsappContacto = (telefono, texto) => {
+  const tel = normalizarTelefono(telefono);
+  if (tel.length < 8) return "";
+  const internacional = tel.startsWith("502") ? tel : `502${tel}`;
+  return `https://wa.me/${internacional}?text=${encodeURIComponent(String(texto || ""))}`;
+};
+
+export const prepararRecordatorio = ({ nombre, telefono, mensaje, cuando = "ahora", fecha = "", hora = "" } = {}) => {
+  const destinatario = String(nombre || "").trim();
+  const texto = String(mensaje || "").trim();
+  if (!destinatario) return { ok: false, error: "Falta el nombre del destinatario." };
+  if (texto.length < 3) return { ok: false, error: "Escribe el mensaje." };
+  const programado = cuando === "despues";
+  if (programado && !parseISOFecha(fecha)) return { ok: false, error: "Indica la fecha del recordatorio." };
+  if (programado && !/^\d{2}:\d{2}$/.test(String(hora || ""))) return { ok: false, error: "Indica la hora del recordatorio." };
+  const enlace = enlaceWhatsappContacto(telefono, texto);
+  const estado = !enlace ? "fallido" : programado ? "programado" : "preparado";
+  const resultado =
+    estado === "fallido"
+      ? "El celular no permite abrir WhatsApp."
+      : estado === "programado"
+        ? "Quedó guardado para esa fecha. No hay un proveedor que lo envíe solo."
+        : "Listo para abrir WhatsApp. El sistema no lo marca como enviado.";
+  return {
+    ok: true,
+    estado,
+    enlace,
+    nombre: destinatario,
+    telefono: normalizarTelefono(telefono),
+    mensaje: texto,
+    fechaProgramada: programado ? `${fecha}T${hora}` : "",
+    resultado
+  };
+};
+
+export const puedeCancelarRecordatorio = (estado) => ["borrador", "programado", "preparado", "pendiente"].includes(estado);
 
 export const claveIndiceDocumento = (tipo, valor) => {
   const limpio = normalizarDocumento(valor).replace(/[^A-Z0-9]/g, "");
@@ -939,9 +1081,58 @@ export const buscarRecepcion = (texto, fuentes = {}) => {
   }
   for (const reserva of fuentes.reservaciones || []) {
     const codigo = normalizarNombre(reserva.numero || "");
-    if (q && codigo && codigo.includes(q)) agregar("reservacion", reserva.id, reserva.numero, reserva.estado || "");
+    const nombre = normalizarNombre(`${reserva.contactoNombre || ""} ${reserva.clienteNombre || ""}`);
+    const tel = normalizarTelefono(reserva.contactoTelefono || "");
+    const buscado = normalizarTelefono(crudo);
+    const coincide =
+      (q && codigo && codigo.includes(q)) ||
+      (q.length >= 2 && nombre.includes(q)) ||
+      (buscado.length >= 4 && tel.includes(buscado));
+    if (coincide) agregar("reservacion", reserva.id, reserva.numero || reserva.contactoNombre || "Reservación", reserva.clienteId ? reserva.estado || "" : "Sin expediente");
   }
   return salida;
+};
+
+/** Antecedentes solo de un expediente real. Una reserva sin cliente no fabrica historial. */
+export const expedienteCliente = (cliente, { estadias = [], reservaciones = [], movimientos = [] } = {}) => {
+  if (!cliente?.id) return null;
+  const reservas = (reservaciones || []).filter((item) => item?.clienteId === cliente.id);
+  const hospedajes = (estadias || []).filter((item) => item?.clienteId === cliente.id);
+  const incidencias = (Array.isArray(cliente.incidencias) ? cliente.incidencias : []).filter(Boolean);
+  const deudas = hospedajes
+    .filter((item) => item.estado === "cerrada" && Number(item.saldoPendiente) > 0.009 && Number(item.totalCargos) > 0)
+    .map((item) => ({
+      estadiaId: item.id,
+      numero: item.numero || "",
+      saldo: round2(item.saldoPendiente),
+      movimientos: (movimientos || []).filter((mov) => mov?.estadiaId === item.id).length
+    }));
+  const alertas = [];
+  if (String(cliente.observaciones || "").trim()) alertas.push({ nivel: "observacion", texto: "Hay una observación en el expediente." });
+  if (incidencias.some((item) => !["resuelta", "descartada"].includes(item.estado))) {
+    alertas.push({ nivel: "incidente", texto: "Hay un incidente pendiente." });
+  }
+  if (deudas.length) alertas.push({ nivel: "deuda", texto: "Hay una deuda de una estadía cerrada, con cargos registrados." });
+  if (!alertas.length && incidencias.some((item) => item.estado === "resuelta")) {
+    alertas.push({ nivel: "resuelto", texto: "Los incidentes registrados están resueltos." });
+  }
+  return { reservas, hospedajes, incidencias, deudas, alertas, observaciones: String(cliente.observaciones || "").trim() };
+};
+
+export const contactosSinExpediente = (texto, { reservaciones = [], clientes = [] } = {}) => {
+  const q = normalizarNombre(texto);
+  const tel = normalizarTelefono(texto);
+  if (q.length < 2 && tel.length < 4) return [];
+  const telefonos = new Set((clientes || []).map((item) => normalizarTelefono(item.telefono || item.whatsapp)).filter((item) => item.length >= 8));
+  return (reservaciones || [])
+    .filter((item) => !item?.clienteId)
+    .filter((item) => {
+      const nombre = normalizarNombre(item.contactoNombre || item.clienteNombre || "");
+      const propio = normalizarTelefono(item.contactoTelefono || "");
+      return (q.length >= 2 && nombre.includes(q)) || (tel.length >= 4 && propio.includes(tel));
+    })
+    .filter((item) => !telefonos.has(normalizarTelefono(item.contactoTelefono || "")))
+    .slice(0, 8);
 };
 
 export const alertaCliente = (cliente, { estadias = [] } = {}) => {

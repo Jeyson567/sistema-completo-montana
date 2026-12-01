@@ -296,6 +296,44 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["ultimo"]);
     }
 
+    function trasladoEstadia() {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.clienteId == antes.clienteId
+        && despues.habitacionId is string
+        && despues.habitacionId.size() > 0
+        && despues.habitacionId != antes.habitacionId
+        && despues.tarifa == antes.tarifa
+        && despues.totalCargos == antes.totalCargos
+        && despues.totalPagado == antes.totalPagado
+        && despues.totalCreditos == antes.totalCreditos
+        && despues.saldoPendiente == antes.saldoPendiente
+        && saldoCuadra(despues);
+    }
+
+    function liberaPorTraslado(habitacionId) {
+      let activa = resource.data.get("estadiaActivaId", "");
+      return activa is string
+        && activa.size() > 0
+        && existsAfter(estadiaPath(activa))
+        && getAfter(estadiaPath(activa)).data.estado == "abierta"
+        && getAfter(estadiaPath(activa)).data.habitacionId != habitacionId
+        && request.resource.data.estado in ["limpieza", "mantenimiento"]
+        && request.resource.data.get("estadiaActivaId", "") == "";
+    }
+
+    function recibeTraslado(habitacionId) {
+      let nueva = request.resource.data.get("estadiaActivaId", "");
+      return request.resource.data.estado == "ocupada"
+        && nueva is string
+        && nueva.size() > 0
+        && existsAfter(estadiaPath(nueva))
+        && getAfter(estadiaPath(nueva)).data.estado == "abierta"
+        && getAfter(estadiaPath(nueva)).data.habitacionId == habitacionId;
+    }
+
     function conservaEstadiaAbierta() {
       let activa = resource.data.get("estadiaActivaId", "");
       return !(activa is string && activa.size() > 0 && exists(estadiaPath(activa)) && get(estadiaPath(activa)).data.estado == "abierta")
@@ -447,7 +485,7 @@ service cloud.firestore {
     match /habitaciones/{docId} {
       allow read: if esAdmin() || esCaja() || esMesero();
       allow create: if recepcion();
-      allow update: if recepcion() && conservaEstadiaAbierta() && soloDisponibleSiLimpiezaTerminada();
+      allow update: if recepcion() && (conservaEstadiaAbierta() || liberaPorTraslado(docId) || recibeTraslado(docId)) && soloDisponibleSiLimpiezaTerminada();
       allow delete: if esAdmin();
     }
 
@@ -544,7 +582,7 @@ service cloud.firestore {
           + request.resource.data.get("anticipoReservacionMonto", 0)
         )) < 0.02;
       allow update: if resource.data.estado == "abierta" && (
-        (recepcion() && (pagoEstadia(estadiaId) || creditoEstadia(estadiaId) || reversionEstadia(estadiaId) || anulacionEstadia() || cierreEstadia(estadiaId) || cargoEstadia(estadiaId)))
+        (recepcion() && (pagoEstadia(estadiaId) || creditoEstadia(estadiaId) || reversionEstadia(estadiaId) || anulacionEstadia() || cierreEstadia(estadiaId) || cargoEstadia(estadiaId) || trasladoEstadia()))
         || (esMesero() && cargoEstadia(estadiaId) && getAfter(ventaPath(request.resource.data.ultimoCargoId)).data.get("tipoConsumo", "") != "hospedaje")
       );
       allow delete: if false;
@@ -629,6 +667,27 @@ service cloud.firestore {
             (resource.data.estado in ["pendiente", "asignada", "requiere_nueva_limpieza"] && request.resource.data.estado == "en_proceso")
             || (resource.data.estado == "en_proceso" && request.resource.data.estado == "en_revision")
           ));
+      allow delete: if false;
+    }
+
+    match /recordatorios_hotel/{docId} {
+      allow read: if recepcion();
+      allow create: if recepcion()
+        && request.resource.data.estado in ["borrador", "programado", "preparado", "fallido"]
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && request.resource.data.mensaje is string
+        && request.resource.data.mensaje.size() >= 3
+        && request.resource.data.telefono is string
+        && request.resource.data.creadoPorUid == request.auth.uid;
+      allow update: if recepcion()
+        && request.resource.data.telefono == resource.data.telefono
+        && request.resource.data.mensaje == resource.data.mensaje
+        && request.resource.data.creadoPorUid == resource.data.creadoPorUid
+        && (
+          (resource.data.estado in ["borrador", "programado", "preparado", "pendiente"] && request.resource.data.estado == "cancelado")
+          || (resource.data.estado in ["borrador", "programado", "preparado"] && request.resource.data.estado == "preparado")
+        );
       allow delete: if false;
     }
 

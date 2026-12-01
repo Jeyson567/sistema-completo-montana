@@ -27,6 +27,13 @@ import {
   buscarRecepcion,
   tarifaDeHabitacion,
   clasificarHabitacionEnIntervalo,
+  contactosSinExpediente,
+  enlaceWhatsappContacto,
+  expedienteCliente,
+  diferenciaTraslado,
+  prepararRecordatorio,
+  puedeCancelarRecordatorio,
+  proponerAlojamiento,
   proponerAlternativas,
   resumenEstadoHabitacion,
   separarCuentasEstadia,
@@ -374,6 +381,104 @@ test("la disponibilidad propone un cambio y distingue reserva, ocupación y sali
   );
   assert.equal(resumenEstadoHabitacion({ ...h102, estado: "limpieza" }, { hoy: "2026-12-04", estadias: [], reservaciones: [] }).estado, "limpieza");
   assert.equal(resumenEstadoHabitacion({ ...h102, estado: "mantenimiento" }, { hoy: "2026-12-04", estadias: [], reservaciones: [] }).estado, "mantenimiento");
+});
+
+test("una reserva de principios de mes no bloquea el resto, y el grupo usa la capacidad", () => {
+  const hab = {
+    id: "h101",
+    numero: "101",
+    estado: "reservada",
+    capacidad: 2,
+    tarifa: 200,
+    fechaIngreso: "2026-12-02",
+    fechaSalida: "2026-12-05"
+  };
+  const otra = { id: "h102", numero: "102", estado: "ocupada", capacidad: 2, tarifa: 180 };
+  const grande = { id: "h201", numero: "201", estado: "disponible", capacidad: 4, tarifa: 350 };
+  const contexto = {
+    hoy: "2026-12-01",
+    estadias: [],
+    reservaciones: [
+      { id: "r1", habitacionId: "h101", estado: "confirmada", fechaEntrada: "2026-12-02", fechaSalida: "2026-12-05" },
+      { id: "r2", habitacionId: "h101", estado: "confirmada", fechaEntrada: "2026-12-20", fechaSalida: "2026-12-23" }
+    ]
+  };
+  const medio = proponerAlojamiento([hab], "2026-12-10", "2026-12-15", 1, contexto);
+  assert.equal(medio.suficientes.length, 1);
+  const finalMes = proponerAlojamiento([hab], "2026-12-24", "2026-12-28", 1, contexto);
+  assert.equal(finalMes.suficientes.length, 1);
+  const cruce = proponerAlojamiento([hab, otra], "2026-12-04", "2026-12-08", 1, contexto);
+  assert.equal(cruce.suficientes.some((item) => item.habitacion.id === "h101"), false);
+  assert.equal(cruce.parciales.some((item) => item.habitacion.id === "h101"), true);
+  assert.ok(cruce.parciales.find((item) => item.habitacion.id === "h101").bloqueadas.some((noche) => noche.noche === "2026-12-04"));
+  const seguida = puedeAsignarHabitacion({
+    habitacion: hab,
+    desde: "2026-12-05",
+    hasta: "2026-12-08",
+    hoy: "2026-12-01",
+    reservaciones: contexto.reservaciones
+  });
+  assert.equal(seguida.ok, true);
+  const cancelada = proponerAlojamiento([hab], "2026-12-02", "2026-12-05", 1, {
+    hoy: "2026-12-01",
+    estadias: [],
+    reservaciones: [{ id: "rx", habitacionId: "h101", estado: "cancelada", fechaEntrada: "2026-12-02", fechaSalida: "2026-12-05" }]
+  });
+  assert.equal(cancelada.suficientes.length, 1);
+  const unaPersona = proponerAlojamiento([hab, grande], "2026-12-10", "2026-12-12", 1, contexto);
+  assert.equal(unaPersona.suficientes.length, 2);
+  const cuatro = proponerAlojamiento([hab, grande], "2026-12-10", "2026-12-12", 4, contexto);
+  assert.equal(cuatro.suficientes.some((item) => item.habitacion.id === "h201"), true);
+  assert.equal(cuatro.pequenas.some((item) => item.habitacion.id === "h101"), true);
+  const familia = proponerAlojamiento(
+    [
+      { id: "a", numero: "1", estado: "disponible", capacidad: 2, tarifa: 100 },
+      { id: "b", numero: "2", estado: "disponible", capacidad: 2, tarifa: 100 }
+    ],
+    "2026-12-10",
+    "2026-12-12",
+    4,
+    { hoy: "2026-12-01", estadias: [], reservaciones: [] }
+  );
+  assert.equal(familia.suficientes.length, 0);
+  assert.equal(familia.grupos.length, 1);
+  assert.equal(familia.grupos[0].capacidad, 4);
+  const diff = diferenciaTraslado({ tarifaActual: 200, tarifaNueva: 280, desde: "2026-12-01", hasta: "2026-12-06", hoy: "2026-12-03" });
+  assert.equal(diff.noches, 3);
+  assert.equal(diff.total, 240);
+  assert.equal(clasificarHabitacionEnIntervalo({ id: "h101", estado: "limpieza" }, { desde: "2026-12-10", hasta: "2026-12-12", hoy: "2026-12-01", estadias: [], reservaciones: [] }), "disponible");
+});
+
+test("el expediente no se inventa y el recordatorio no se marca enviado", () => {
+  assert.equal(expedienteCliente(null, {}), null);
+  const suelto = contactosSinExpediente("Luis", {
+    reservaciones: [{ id: "r1", clienteId: "", contactoNombre: "Luis Gómez", contactoTelefono: "55554444", numero: "R-9" }],
+    clientes: []
+  });
+  assert.equal(suelto.length, 1);
+  const expediente = expedienteCliente(
+    { id: "c1", nombre: "Ana", observaciones: "Llegó tarde", incidencias: [{ estado: "resuelta", motivo: "ruido" }] },
+    {
+      estadias: [{ id: "e1", clienteId: "c1", estado: "cerrada", saldoPendiente: 40, totalCargos: 100, numero: "H-1" }],
+      reservaciones: [{ id: "r2", clienteId: "", contactoNombre: "Ana" }, { id: "r3", clienteId: "c1", numero: "R-1", estado: "confirmada" }],
+      movimientos: [{ estadiaId: "e1", tipo: "abono", monto: 60 }]
+    }
+  );
+  assert.equal(expediente.reservas.length, 1);
+  assert.equal(expediente.deudas.length, 1);
+  assert.equal(expediente.alertas.some((item) => item.nivel === "deuda"), true);
+  assert.equal(expediente.alertas.some((item) => item.nivel === "observacion"), true);
+  const ahora = prepararRecordatorio({ nombre: "Ana", telefono: "55551234", mensaje: "Te esperamos.", cuando: "ahora" });
+  assert.equal(ahora.estado, "preparado");
+  assert.equal(ahora.estado === "enviado", false);
+  assert.ok(enlaceWhatsappContacto("55551234", "Hola").includes("wa.me/50255551234"));
+  const luego = prepararRecordatorio({ nombre: "Ana", telefono: "55551234", mensaje: "Mañana", cuando: "despues", fecha: "2026-12-10", hora: "09:00" });
+  assert.equal(luego.estado, "programado");
+  const roto = prepararRecordatorio({ nombre: "Ana", telefono: "12", mensaje: "Hola", cuando: "ahora" });
+  assert.equal(roto.estado, "fallido");
+  assert.equal(roto.enlace, "");
+  assert.equal(puedeCancelarRecordatorio("programado"), true);
+  assert.equal(puedeCancelarRecordatorio("enviado"), false);
 });
 
 test("el buscador y las cuentas separadas usan los datos reales", () => {
