@@ -33,6 +33,7 @@ import {
   round2,
   saldoTrasAnulacion,
   siguienteEstadoLimpieza,
+  tarifaDeHabitacion,
   validarMontoPago
 } from "../js/hotel-logic.js";
 
@@ -326,6 +327,7 @@ export const crearReservacion = async ({
   anticipo = null,
   observaciones = "",
   huespedesAdicionales = [],
+  segmentos = [],
   estado = "confirmada",
   usuario
 }) => {
@@ -348,25 +350,62 @@ export const crearReservacion = async ({
     exigir(roomSnap.exists(), "Habitación no encontrada.");
     exigir(clienteSnap.exists() && clienteSnap.data()?.activo !== false, "El cliente no está disponible.");
     const habitacion = { id: habitacionId, ...roomSnap.data() };
-    const disponibilidad = validarRango(habitacion, fechaEntrada, fechaSalida, hoy, false);
-    exigir(disponibilidad.ok, disponibilidad.mensaje);
+    const tramosPrevios = (Array.isArray(segmentos) ? segmentos : []).filter((item) => item?.habitacionId && item.desde && item.hasta);
+    const varios = tramosPrevios.length > 1;
+    if (!varios) {
+      const disponibilidad = validarRango(habitacion, fechaEntrada, fechaSalida, hoy, false);
+      exigir(disponibilidad.ok, disponibilidad.mensaje);
+    }
     const noches = nochesEntre(fechaEntrada, fechaSalida);
     exigir(noches, "La fecha de salida no puede ser anterior a la llegada.");
     const tarifaNum = round2(tarifa);
     exigir(tarifaNum >= 0, "La tarifa no puede ser negativa.");
     const anticipoNum = round2(anticipo?.monto || 0);
-    if (anticipoNum > 0) {
+    if (anticipoNum > 0 && !varios) {
       exigir(anticipoNum <= round2(noches * tarifaNum) || tarifaNum === 0, "El anticipo supera el hospedaje estimado.");
-      exigir(!movSnap?.exists(), "Ese anticipo ya estaba registrado.");
     }
-    if (tarifaNum === 0) exigir(anticipoNum === 0, "No registres anticipo si la tarifa es cero.");
+    if (anticipoNum > 0) exigir(!movSnap?.exists(), "Ese anticipo ya estaba registrado.");
+    if (!varios && tarifaNum === 0) exigir(anticipoNum === 0, "No registres anticipo si la tarifa es cero.");
 
     const correlativo = siguienteCorrelativo(contadorSnap);
     const numero = formatearCorrelativo(correlativo, "R-");
     const cliente = clienteSnap.data();
+    const partes = ahoraPartes();
+    const tramos = tramosPrevios;
+    const habitacionesTramo = new Map();
+    if (varios) {
+      for (const tramo of tramos) {
+        if (habitacionesTramo.has(tramo.habitacionId)) continue;
+        const snap = tramo.habitacionId === habitacionId ? roomSnap : await tx.get(ref(colecciones.habitaciones, tramo.habitacionId));
+        exigir(snap.exists(), "No se encontró una habitación de la alternativa.");
+        habitacionesTramo.set(tramo.habitacionId, snap);
+      }
+      for (const tramo of tramos) {
+        const snap = habitacionesTramo.get(tramo.habitacionId);
+        const pieza = { id: snap.id, ...snap.data() };
+        const libre = validarRango(pieza, tramo.desde, tramo.hasta, hoy, false);
+        exigir(libre.ok, libre.mensaje || "Una habitación de la alternativa ya no está libre.");
+      }
+    }
+    const segmentosGuardados = varios
+      ? tramos.map((tramo) => {
+          const snap = habitacionesTramo.get(tramo.habitacionId);
+          const pieza = { id: snap.id, ...snap.data() };
+          const cantidad = nochesEntre(tramo.desde, tramo.hasta);
+          return {
+            habitacionId: tramo.habitacionId,
+            habitacionNumero: pieza.numero || "",
+            desde: tramo.desde,
+            hasta: tramo.hasta,
+            noches: cantidad,
+            tarifa: tarifaDeHabitacion(pieza)
+          };
+        })
+      : [];
+    const totalSegmentos = round2(segmentosGuardados.reduce((suma, item) => suma + item.noches * item.tarifa, 0));
+    if (varios && anticipoNum > totalSegmentos) exigir(false, "El anticipo supera el hospedaje de la alternativa.");
     const periodo = { id: requestId, tipo: "reservacion", desde: fechaEntrada, hasta: fechaSalida, estado };
     const periodos = [...periodosDe(habitacion), periodo];
-    const partes = ahoraPartes();
 
     tx.set(contadorRef, { ultimo: correlativo }, { merge: true });
     tx.set(reservaRef, {
@@ -379,9 +418,10 @@ export const crearReservacion = async ({
       fechaEntrada,
       fechaSalida,
       cantidadHuespedes: Math.max(1, Number(cantidadHuespedes) || 1),
-      tarifa: tarifaNum,
-      noches,
-      totalEstimado: round2(noches * tarifaNum),
+      tarifa: varios ? segmentosGuardados[0].tarifa : tarifaNum,
+      noches: varios ? segmentosGuardados.reduce((suma, item) => suma + item.noches, 0) : noches,
+      totalEstimado: varios ? totalSegmentos : round2(noches * tarifaNum),
+      ...(varios ? { segmentos: segmentosGuardados } : {}),
       anticipoMonto: anticipoNum,
       anticipoMetodo: anticipoNum ? String(anticipo?.metodo || "efectivo") : "",
       anticipoReferencia: anticipoNum ? String(anticipo?.referencia || "") : "",
@@ -416,12 +456,34 @@ export const crearReservacion = async ({
         fechaRegistro: serverTimestamp()
       });
     }
-    tx.update(roomRef, {
-      periodos,
-      estado: estadoTrasPeriodos(habitacion.estado, habitacionId, periodos, hoy),
-      ocupacionVersion: Number(habitacion.ocupacionVersion || 0) + 1,
-      fechaActualizacion: serverTimestamp()
-    });
+    if (!varios) {
+      tx.update(roomRef, {
+        periodos,
+        estado: estadoTrasPeriodos(habitacion.estado, habitacionId, periodos, hoy),
+        ocupacionVersion: Number(habitacion.ocupacionVersion || 0) + 1,
+        fechaActualizacion: serverTimestamp()
+      });
+    } else {
+      const porHabitacion = new Map();
+      for (const tramo of segmentosGuardados) {
+        if (!porHabitacion.has(tramo.habitacionId)) porHabitacion.set(tramo.habitacionId, []);
+        porHabitacion.get(tramo.habitacionId).push(tramo);
+      }
+      for (const [id, lista] of porHabitacion) {
+        const snap = habitacionesTramo.get(id);
+        const pieza = snap.data();
+        let periodosHabitacion = periodosDe(pieza);
+        for (const tramo of lista) {
+          periodosHabitacion = [...periodosHabitacion, { id: requestId, tipo: "reservacion", desde: tramo.desde, hasta: tramo.hasta, estado }];
+        }
+        tx.update(ref(colecciones.habitaciones, id), {
+          periodos: periodosHabitacion,
+          estado: estadoTrasPeriodos(pieza.estado, id, periodosHabitacion, hoy),
+          ocupacionVersion: Number(pieza.ocupacionVersion || 0) + 1,
+          fechaActualizacion: serverTimestamp()
+        });
+      }
+    }
     return { id: requestId, numero, duplicado: false };
   });
 };
@@ -455,6 +517,13 @@ export const cambiarEstadoReservacion = async ({ reservacionId, estado, usuario 
       exigir(originalSnap.exists(), "No se encontró el anticipo de la reservación.");
       exigir(!revSnap.exists(), "Ese anticipo ya fue reversado.");
     }
+    const idsHabitacion = [...new Set([reserva.habitacionId, ...(Array.isArray(reserva.segmentos) ? reserva.segmentos.map((item) => item.habitacionId) : [])])].filter(Boolean);
+    const otras = [];
+    for (const id of idsHabitacion) {
+      if (id === reserva.habitacionId) continue;
+      const snap = await tx.get(ref(colecciones.habitaciones, id));
+      if (snap.exists()) otras.push(snap);
+    }
     const partes = ahoraPartes();
     tx.update(reservaRef, {
       estado,
@@ -487,6 +556,16 @@ export const cambiarEstadoReservacion = async ({ reservacionId, estado, usuario 
       ocupacionVersion: Number(habitacion.ocupacionVersion || 0) + 1,
       fechaActualizacion: serverTimestamp()
     });
+    for (const snap of otras) {
+      const pieza = snap.data();
+      const periodosOtros = periodosDe(pieza).map((item) => (item.id === reservacionId ? { ...item, estado } : item));
+      tx.update(snap.ref, {
+        periodos: periodosOtros,
+        estado: estadoTrasPeriodos(pieza.estado === "reservada" ? "disponible" : pieza.estado, snap.id, periodosOtros, hoy),
+        ocupacionVersion: Number(pieza.ocupacionVersion || 0) + 1,
+        fechaActualizacion: serverTimestamp()
+      });
+    }
     return { id: reservacionId, estado };
   });
 };

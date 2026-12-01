@@ -27,6 +27,8 @@ import {
   buscarRecepcion,
   tarifaDeHabitacion,
   clasificarHabitacionEnIntervalo,
+  proponerAlternativas,
+  resumenEstadoHabitacion,
   separarCuentasEstadia,
   alertaCliente,
   round2
@@ -332,6 +334,46 @@ test("una ocupación parcial no deja la habitación disponible", () => {
     }),
     "disponible"
   );
+});
+
+test("la disponibilidad propone un cambio y distingue reserva, ocupación y salida", () => {
+  const h102 = { id: "h102", numero: "102", estado: "disponible", tarifa: 250 };
+  const h103 = { id: "h103", numero: "103", estado: "disponible", tarifa: 280 };
+  const contexto = {
+    hoy: "2026-12-01",
+    estadias: [],
+    reservaciones: [{ id: "r1", numero: "R-00001", habitacionId: "h102", estado: "confirmada", fechaEntrada: "2026-12-05", fechaSalida: "2026-12-07" }]
+  };
+  const plan = proponerAlternativas([h102, h103], "2026-12-04", "2026-12-09", contexto);
+  assert.equal(plan.noches.join(","), "2026-12-04,2026-12-05,2026-12-06,2026-12-07,2026-12-08");
+  assert.equal(plan.completas.some((item) => item.habitacion.id === "h103"), true);
+  assert.equal(plan.parciales.some((item) => item.habitacion.id === "h102"), true);
+  const cambio = plan.combinaciones.find((item) => item.segmentos[0].habitacionId === "h102" && item.segmentos[1].habitacionId === "h103");
+  assert.ok(cambio);
+  assert.equal(cambio.segmentos[0].hasta, "2026-12-05");
+  assert.equal(cambio.segmentos[1].desde, "2026-12-05");
+  assert.equal(cambio.segmentos[1].hasta, "2026-12-09");
+  const bloqueada = proponerAlternativas([h102], "2026-12-05", "2026-12-07", contexto);
+  assert.equal(bloqueada.completas.length, 0);
+  const salidaLibre = proponerAlternativas([h102], "2026-12-07", "2026-12-09", contexto);
+  assert.equal(salidaLibre.completas.length, 1);
+  const cancelada = proponerAlternativas([h102], "2026-12-05", "2026-12-07", {
+    hoy: "2026-12-01",
+    estadias: [],
+    reservaciones: [{ id: "r2", habitacionId: "h102", estado: "cancelada", fechaEntrada: "2026-12-05", fechaSalida: "2026-12-07" }]
+  });
+  assert.equal(cancelada.completas.length, 1);
+  assert.equal(resumenEstadoHabitacion(h102, contexto).estado, "reservada_proxima");
+  assert.equal(resumenEstadoHabitacion(h102, { ...contexto, hoy: "2026-12-05" }).estado, "reservada");
+  assert.equal(
+    resumenEstadoHabitacion(
+      { ...h102, estado: "ocupada" },
+      { hoy: "2026-12-04", reservaciones: [], estadias: [{ id: "e1", habitacionId: "h102", estado: "abierta", fechaEntrada: "2026-12-04", fechaSalidaPrevista: "2026-12-06" }] }
+    ).estado,
+    "ocupada"
+  );
+  assert.equal(resumenEstadoHabitacion({ ...h102, estado: "limpieza" }, { hoy: "2026-12-04", estadias: [], reservaciones: [] }).estado, "limpieza");
+  assert.equal(resumenEstadoHabitacion({ ...h102, estado: "mantenimiento" }, { hoy: "2026-12-04", estadias: [], reservaciones: [] }).estado, "mantenimiento");
 });
 
 test("el buscador y las cuentas separadas usan los datos reales", () => {

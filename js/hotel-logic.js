@@ -199,14 +199,19 @@ export const conflictosHabitacion = ({
   }
 
   for (const reserva of reservaciones) {
-    if (!reserva || reserva.habitacionId !== habitacionId || reserva.id === excluirReservacionId) continue;
+    if (!reserva || reserva.id === excluirReservacionId) continue;
     if (!["pendiente", "confirmada"].includes(reserva.estado)) continue;
-    if (intervalosSolapan(rango, intervaloHospedaje(reserva.fechaEntrada, reserva.fechaSalida))) {
-      motivos.push({
-        tipo: "reservacion",
-        id: reserva.id,
-        mensaje: `La reservación ${reserva.numero || reserva.id} ya cubre esas fechas.`
-      });
+    const tramos = tramosDeReserva(reserva, habitacionId);
+    for (const tramo of tramos) {
+      if (intervalosSolapan(rango, intervaloHospedaje(tramo.desde, tramo.hasta))) {
+        motivos.push({
+          tipo: "reservacion",
+          id: reserva.id,
+          desde: tramo.desde,
+          hasta: tramo.hasta,
+          mensaje: `La reservación ${reserva.numero || reserva.id} ocupa del ${tramo.desde} al ${tramo.hasta}.`
+        });
+      }
     }
   }
 
@@ -241,11 +246,6 @@ export const puedeAsignarHabitacion = ({
     excluirReservacionId
   });
   if (conflictos.length) return { ok: false, mensaje: conflictos[0].mensaje, conflictos };
-
-  const abierta = estadias.find(
-    (item) => item?.habitacionId === habitacion.id && item?.estado === "abierta" && item.id !== excluirEstadiaId
-  );
-  if (abierta) return { ok: false, mensaje: "La habitación ya tiene una estadía abierta." };
 
   const incluyeHoy = rangoIncluyeFecha(desde, hasta, hoy);
   if (estado === "limpieza" && incluyeHoy) {
@@ -326,6 +326,179 @@ export const clasificarHabitacionEnIntervalo = (habitacion, contexto = {}) => {
   if (conflictos.some((item) => item.tipo === "reservacion")) return "reservada";
   if (conflictos.length) return "ocupada";
   return "disponible";
+};
+
+const tramosDeReserva = (reserva, habitacionId) => {
+  const segmentos = Array.isArray(reserva?.segmentos) ? reserva.segmentos.filter((item) => item?.habitacionId === habitacionId) : [];
+  if (segmentos.length) return segmentos.map((item) => ({ desde: item.desde, hasta: item.hasta }));
+  if (reserva?.habitacionId === habitacionId) return [{ desde: reserva.fechaEntrada, hasta: reserva.fechaSalida }];
+  return [];
+};
+
+/** Noches ocupadas: entra el día de entrada y la salida queda libre. */
+export const nochesDelRango = (desde, hasta) => {
+  const cantidad = nochesEntre(desde, hasta);
+  if (!cantidad) return [];
+  if (cantidad === 1 && String(desde) === String(hasta)) return [String(desde)];
+  return Array.from({ length: cantidad }, (_, indice) => sumarDiasISO(desde, indice));
+};
+
+const bloquesDeHabitacion = (habitacion, contexto = {}) => {
+  const id = habitacion?.id;
+  const hoy = contexto.hoy || "";
+  const bloques = [];
+  const vistos = new Set();
+  const agregar = (bloque) => {
+    const clave = `${bloque.tipo}|${bloque.id || ""}|${bloque.desde}|${bloque.hasta}`;
+    if (vistos.has(clave)) return;
+    vistos.add(clave);
+    bloques.push(bloque);
+  };
+  for (const estadia of contexto.estadias || []) {
+    if (!estadia || estadia.habitacionId !== id || estadia.id === contexto.excluirEstadiaId) continue;
+    if (estadia.estado === "cancelada" || estadia.estado === "cerrada") continue;
+    if (estadia.estado !== "abierta") continue;
+    agregar({
+      tipo: "estadia",
+      id: estadia.id,
+      numero: estadia.numero || "",
+      desde: estadia.fechaEntrada,
+      hasta: finEstadia(estadia, hoy)
+    });
+  }
+  for (const reserva of contexto.reservaciones || []) {
+    if (!reserva || reserva.id === contexto.excluirReservacionId) continue;
+    if (!["pendiente", "confirmada"].includes(reserva.estado)) continue;
+    for (const tramo of tramosDeReserva(reserva, id)) {
+      agregar({ tipo: "reservacion", id: reserva.id, numero: reserva.numero || "", desde: tramo.desde, hasta: tramo.hasta });
+    }
+  }
+  for (const periodo of habitacion?.periodos || []) {
+    if (!periodo || ["cancelada", "cerrada", "convertida"].includes(periodo.estado)) continue;
+    if (periodo.tipo === "estadia" && periodo.estado === "abierta") {
+      agregar({ tipo: "estadia", id: periodo.id, numero: "", desde: periodo.desde, hasta: periodo.hasta });
+    }
+    if (periodo.tipo === "reservacion" && ["pendiente", "confirmada"].includes(periodo.estado)) {
+      agregar({ tipo: "reservacion", id: periodo.id, numero: "", desde: periodo.desde, hasta: periodo.hasta });
+    }
+  }
+  if (normalizarEstadoHabitacion(habitacion?.estado) === "mantenimiento") {
+    agregar({ tipo: "mantenimiento", id: "mantenimiento", numero: "", desde: "1970-01-01", hasta: "9999-12-31" });
+  }
+  if (normalizarEstadoHabitacion(habitacion?.estado) === "limpieza" && hoy) {
+    agregar({ tipo: "limpieza", id: "limpieza", numero: "", desde: hoy, hasta: sumarDiasISO(hoy, 1) });
+  }
+  return bloques;
+};
+
+const nocheBloqueada = (bloques, noche) => bloques.find((bloque) => rangoIncluyeFecha(bloque.desde, bloque.hasta, noche)) || null;
+
+export const analizarHabitacionEnRango = (habitacion, desde, hasta, contexto = {}) => {
+  const noches = nochesDelRango(desde, hasta);
+  const bloques = bloquesDeHabitacion(habitacion, contexto);
+  const detalle = noches.map((noche) => ({ noche, bloqueo: nocheBloqueada(bloques, noche) }));
+  const libres = detalle.filter((item) => !item.bloqueo).map((item) => item.noche);
+  const bloqueadas = detalle.filter((item) => item.bloqueo);
+  let cobertura = "ninguna";
+  if (noches.length && libres.length === noches.length) cobertura = "completa";
+  else if (libres.length) cobertura = "parcial";
+  return { habitacion, noches, libres, bloqueadas, cobertura, bloques };
+};
+
+const cubrirNoches = (noches, habitaciones, contexto, forzarPrimera = "") => {
+  const segmentos = [];
+  let indice = 0;
+  while (indice < noches.length) {
+    const candidatas = habitaciones.filter((item) => !nocheBloqueada(bloquesDeHabitacion(item, contexto), noches[indice]));
+    if (!candidatas.length) return null;
+    let elegida = null;
+    let fin = indice;
+    for (const item of candidatas) {
+      if (indice === 0 && forzarPrimera && item.id !== forzarPrimera) continue;
+      let cursor = indice;
+      const bloques = bloquesDeHabitacion(item, contexto);
+      while (cursor < noches.length && !nocheBloqueada(bloques, noches[cursor])) cursor += 1;
+      if (!elegida || cursor > fin) {
+        elegida = item;
+        fin = cursor;
+      }
+    }
+    if (!elegida) return null;
+    const ultima = noches[fin - 1];
+    segmentos.push({
+      habitacionId: elegida.id,
+      numero: elegida.numero || "",
+      piso: elegida.piso || "",
+      tipo: elegida.tipo || "",
+      desde: noches[indice],
+      hasta: sumarDiasISO(ultima, 1),
+      noches: fin - indice,
+      tarifa: tarifaDeHabitacion(elegida, contexto.tarifasPorTipo || {})
+    });
+    indice = fin;
+  }
+  return segmentos;
+};
+
+export const proponerAlternativas = (habitaciones, desde, hasta, contexto = {}) => {
+  const noches = nochesDelRango(desde, hasta);
+  const lista = (habitaciones || []).filter((item) => item?.id);
+  const analisis = lista.map((item) => analizarHabitacionEnRango(item, desde, hasta, contexto));
+  const completas = analisis.filter((item) => item.cobertura === "completa");
+  const parciales = analisis.filter((item) => item.cobertura === "parcial");
+  const firmas = new Set();
+  const combinaciones = [];
+  const inicios = [""].concat(lista.filter((item) => !nocheBloqueada(bloquesDeHabitacion(item, contexto), noches[0])).map((item) => item.id));
+  for (const inicio of inicios) {
+    const segmentos = noches.length ? cubrirNoches(noches, lista, contexto, inicio) : null;
+    if (!segmentos || segmentos.length < 2) continue;
+    const firma = segmentos.map((item) => `${item.habitacionId}:${item.desde}:${item.hasta}`).join("|");
+    if (firmas.has(firma)) continue;
+    firmas.add(firma);
+    combinaciones.push({ segmentos, cambios: segmentos.length - 1 });
+  }
+  combinaciones.sort((a, b) => a.cambios - b.cambios || a.segmentos.length - b.segmentos.length);
+  const descubiertas = noches.filter((noche) => lista.every((item) => nocheBloqueada(bloquesDeHabitacion(item, contexto), noche)));
+  return {
+    noches,
+    completas,
+    parciales,
+    combinaciones: combinaciones.slice(0, 3),
+    descubiertas
+  };
+};
+
+export const resumenEstadoHabitacion = (habitacion, contexto = {}) => {
+  const hoy = contexto.hoy || "";
+  const operativo = estadoHabitacionEnFecha(habitacion, { ...contexto, fecha: hoy, hoy });
+  const bloques = bloquesDeHabitacion(habitacion, contexto).filter((item) => item.tipo === "reservacion" || item.tipo === "estadia");
+  const futuras = bloques
+    .filter((item) => item.tipo === "reservacion" && item.desde && hoy && item.desde > hoy)
+    .sort((a, b) => String(a.desde).localeCompare(String(b.desde)));
+  const actual = bloques.find((item) => rangoIncluyeFecha(item.desde, item.hasta, hoy));
+  let estado = operativo;
+  if (operativo === "disponible" && futuras.length) estado = "reservada_proxima";
+  const referencia = estado === "reservada_proxima" ? futuras[0] : actual || futuras[0];
+  return {
+    estado,
+    proximaEntrada: referencia?.desde || "",
+    proximaSalida: referencia?.hasta || "",
+    reservaFutura: futuras.length > 0,
+    bloqueoHoy: actual || null
+  };
+};
+
+export const describirBloqueo = (habitacion, fecha, contexto = {}) => {
+  const bloqueo = nocheBloqueada(bloquesDeHabitacion(habitacion, contexto), fecha);
+  if (!bloqueo) return { tipo: "disponible", texto: "Esa noche está libre." };
+  const nombres = { estadia: "Ocupada", reservacion: "Reservada", mantenimiento: "Mantenimiento", limpieza: "Limpieza" };
+  const codigo = bloqueo.numero ? ` ${bloqueo.numero}` : "";
+  return {
+    tipo: bloqueo.tipo,
+    desde: bloqueo.desde,
+    hasta: bloqueo.hasta,
+    texto: `${nombres[bloqueo.tipo] || bloqueo.tipo}${codigo}. Del ${bloqueo.desde} al ${bloqueo.hasta}.`
+  };
 };
 
 export const cuentaComoCargoHotel = (venta) => {

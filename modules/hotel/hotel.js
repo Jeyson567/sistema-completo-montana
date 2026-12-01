@@ -38,6 +38,9 @@ import {
   buscarRecepcion,
   calcularCuenta,
   clasificarHabitacionEnIntervalo,
+  describirBloqueo,
+  proponerAlternativas,
+  resumenEstadoHabitacion,
   compararNumeroHabitacion,
   estadoOperativoHabitacion,
   evaluarCliente,
@@ -76,6 +79,7 @@ const state = {
   habitacionSeleccionada: "",
   editarCheckin: false,
   precheck: null,
+  propuesta: null,
   disponibilidad: { modo: "noches", entrada: "", noches: 1, salida: "", piso: "", tipo: "", capacidad: "", tarifa: "", calendario: false },
   estadiaId: "",
   clienteId: "",
@@ -94,7 +98,16 @@ const hoy = () => hoyISO();
 const metodos = () => (state.config?.metodosPago?.length ? state.config.metodosPago : METODOS_PAGO_BASE);
 const contexto = () => ({ estadias: state.estadias, reservaciones: state.reservaciones, hoy: hoy() });
 
-const ocupacion = (habitacion) => estadoOperativoHabitacion(habitacion, contexto());
+const ocupacion = (habitacion) => resumenEstadoHabitacion(habitacion, contexto()).estado;
+const nombreEstado = (estado) =>
+  ({
+    disponible: "Disponible",
+    reservada: "Reservada",
+    reservada_proxima: "Reservada próximamente",
+    ocupada: "Ocupada",
+    limpieza: "Limpieza",
+    mantenimiento: "Mantenimiento"
+  })[estado] || estado;
 const habitacionPorId = (id) => state.habitaciones.find((item) => item.id === id);
 const estadiaPorId = (id) => state.estadias.find((item) => item.id === id);
 const clientePorId = (id) => state.clientes.find((item) => item.id === id);
@@ -108,7 +121,7 @@ const opcionesHabitacion = (filtro) =>
   state.habitaciones
     .filter(filtro)
     .sort((a, b) => compararNumeroHabitacion(a.numero, b.numero))
-    .map((item) => `<option value="${item.id}">${escapeHtml(textoHabitacion(item))} · ${escapeHtml(ocupacion(item))}</option>`)
+    .map((item) => `<option value="${item.id}">${escapeHtml(textoHabitacion(item))} · ${escapeHtml(nombreEstado(ocupacion(item)))}</option>`)
     .join("");
 
 const renderNav = () => {
@@ -136,16 +149,22 @@ const renderNav = () => {
 const tarjeta = (titulo, cuerpo) =>
   `<article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-soft mb-4"><h2 class="font-bold mb-3">${titulo}</h2>${cuerpo}</article>`;
 
-const tarjetaHabitacion = (item, fecha) => {
-  const estado = estadoOperativoHabitacion(item, { ...contexto(), fecha, hoy: hoy() });
+const tarjetaHabitacion = (item) => {
+  const ficha = resumenEstadoHabitacion(item, contexto());
   const estadia = item.estadiaActivaId ? estadiaPorId(item.estadiaActivaId) : null;
   const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
-  return `<button type="button" class="room-card room-${estado}" data-abrir-hab="${item.id}">
-    <span class="room-status">${escapeHtml(estado)}</span>
+  const fechas = [
+    ficha.proximaEntrada ? `Entrada ${isoATexto(ficha.proximaEntrada)}` : "",
+    ficha.proximaSalida ? `Salida ${isoATexto(ficha.proximaSalida)}` : ""
+  ].filter(Boolean).join(" · ");
+  return `<button type="button" class="room-card room-${ficha.estado}" data-abrir-hab="${item.id}">
+    <span class="room-status">${escapeHtml(nombreEstado(ficha.estado))}</span>
     <strong class="room-number">${escapeHtml(item.numero || "—")}</strong>
-    <span class="room-type">${escapeHtml(item.tipo || "Sin tipo")}${item.piso ? ` · ${escapeHtml(item.piso)}` : ""}</span>
-    <span class="room-meta">${item.capacidad ? `${escapeHtml(String(item.capacidad))} huéspedes · ` : ""}${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}</span>
-    <p>${escapeHtml(fecha === hoy() ? estadia?.clienteNombre || (estado === "ocupada" ? item.huesped || "" : "") : "")}</p>
+    <span class="room-type">${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")}</span>
+    <span class="room-meta">${item.capacidad ? `${escapeHtml(String(item.capacidad))} personas · ` : ""}${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}</span>
+    ${fechas ? `<span class="room-meta">${escapeHtml(fechas)}</span>` : ""}
+    ${ficha.reservaFutura && ficha.estado !== "reservada_proxima" ? `<span class="room-meta">Tiene una reserva futura</span>` : ""}
+    <p>${escapeHtml(ficha.estado === "ocupada" ? estadia?.clienteNombre || item.huesped || "" : "")}</p>
   </button>`;
 };
 
@@ -173,7 +192,7 @@ const renderTablero = () => {
       ${revision.length ? pendiente(`Limpieza por revisar (${revision.length})`, "limpieza") : ""}
       ${pendientes.length ? pendiente(`Cuentas con saldo (${pendientes.length})`, "cuentas") : ""}
     </div>
-    ${pisos.map((grupo) => `<h2 class="text-xl mb-2">${escapeHtml(grupo.piso)}</h2><div class="hotel-grid mb-4">${grupo.habitaciones.map((item) => tarjetaHabitacion(item, dia)).join("")}</div>`).join("") || `<p class="gm-empty">No hay habitaciones configuradas.</p>`}
+    ${pisos.map((grupo) => `<h2 class="text-xl mb-2">${escapeHtml(grupo.piso)}</h2><div class="hotel-grid mb-4">${grupo.habitaciones.map((item) => tarjetaHabitacion(item)).join("")}</div>`).join("") || `<p class="gm-empty">No hay habitaciones configuradas.</p>`}
   `;
 };
 
@@ -210,41 +229,74 @@ const habitacionesConsulta = (fechas) => {
   }));
 };
 
+const contextoDisponibilidad = () => ({
+  ...contexto(),
+  tarifasPorTipo: state.config?.tarifasPorTipo || {}
+});
+
+const textoTramo = (item) =>
+  `Hab. ${item.numero || item.habitacionNumero || "—"} del ${isoATexto(item.desde)} al ${isoATexto(item.hasta)} · ${item.noches} ${item.noches === 1 ? "noche" : "noches"}${item.tarifa ? ` · ${formatCurrency(item.tarifa)}` : ""}`;
+
 const htmlDisponibilidad = () => {
   const fechas = fechasDisponibilidad();
   if (!fechas.ok) return `<p>${escapeHtml(fechas.error)}</p>`;
-  const grupos = { disponible: [], ocupada: [], reservada: [], limpieza: [], mantenimiento: [] };
-  for (const fila of habitacionesConsulta(fechas)) (grupos[fila.estado] || grupos.ocupada).push(fila);
-  const bloque = (titulo, lista, accion) =>
-    `<h3 class="mt-3 mb-1">${titulo} (${lista.length})</h3>${
-      lista
-        .map(({ item }) => {
-          const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
-          return `<p>${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")} · ${item.capacidad || "—"} personas · ${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}${
-            accion
-              ? ` <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="reserva">Reservar</button> <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="checkin">Check-in</button>`
-              : ""
-          }</p>`;
-        })
-        .join("") || "<p>Ninguna.</p>"
-    }`;
-  const dias = Array.from({ length: 7 }, (_, indice) => sumarDiasISO(fechas.entrada, indice));
-  const calendario = state.disponibilidad.calendario
-    ? `<div class="gm-cal mt-4"><b>Hab.</b>${dias.map((dia) => `<b>${isoATexto(dia).slice(0, 5)}</b>`).join("")}${state.habitaciones
-        .slice()
-        .sort((a, b) => compararNumeroHabitacion(a.numero, b.numero))
-        .map(
-          (item) =>
-            `<b>${escapeHtml(item.numero || "—")}</b>${dias
-              .map((dia) => {
-                const estado = estadoOperativoHabitacion(item, { ...contexto(), fecha: dia, hoy: hoy() });
-                return `<span class="gm-dia room-${estado}" title="${escapeHtml(estado)}"></span>`;
-              })
-              .join("")}`
-        )
-        .join("")}</div>`
-    : "";
-  return `${bloque("Disponibles", grupos.disponible, true)}${bloque("Ocupadas", grupos.ocupada)}${bloque("Reservadas", grupos.reservada)}${bloque("En limpieza", grupos.limpieza)}${bloque("En mantenimiento", grupos.mantenimiento)}${calendario}`;
+  const propuesta = proponerAlternativas(habitacionesConsulta(fechas).map((fila) => fila.item), fechas.entrada, fechas.salida, contextoDisponibilidad());
+  state.planes = propuesta.combinaciones;
+  const filaHabitacion = (analisis, accion) => {
+    const item = analisis.habitacion;
+    const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
+    const vistos = new Set();
+    const conflictos = [];
+    for (const noche of analisis.bloqueadas || []) {
+      const bloqueo = noche.bloqueo;
+      const clave = `${bloqueo.tipo}|${bloqueo.desde}|${bloqueo.hasta}`;
+      if (vistos.has(clave)) continue;
+      vistos.add(clave);
+      conflictos.push(`${bloqueo.tipo} del ${isoATexto(bloqueo.desde)} al ${isoATexto(bloqueo.hasta)}`);
+    }
+    const nota = analisis.cobertura === "parcial"
+      ? ` Libre ${analisis.libres.map((noche) => isoATexto(noche)).join(", ")}. Conflicto: ${conflictos.join("; ")}.`
+      : "";
+    return `<p>${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")} · ${item.capacidad || "—"} personas · ${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}${escapeHtml(nota)}${
+      accion
+        ? ` <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="reserva">Reservar</button> <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="checkin">Check-in</button>`
+        : ""
+    }</p>`;
+  };
+  const seleccion = state.disponibilidad.seleccion;
+  const detalle = seleccion
+    ? describirBloqueo(habitacionPorId(seleccion.habitacionId), seleccion.fecha, contextoDisponibilidad())
+    : null;
+  const dias = propuesta.noches.length ? propuesta.noches : [fechas.entrada];
+  const calendario = `<div class="gm-cal mt-4" style="grid-template-columns: 92px repeat(${dias.length}, minmax(28px, 1fr))"><b>Hab.</b>${dias.map((dia) => `<b>${isoATexto(dia).slice(0, 5)}</b>`).join("")}${habitacionesConsulta(fechas)
+    .map(({ item }) => item)
+    .sort((a, b) => compararNumeroHabitacion(a.numero, b.numero))
+    .map(
+      (item) =>
+        `<b>${escapeHtml(item.numero || "—")}</b>${dias
+          .map((dia) => {
+            const estado = estadoOperativoHabitacion(item, { ...contexto(), fecha: dia, hoy: hoy() });
+            return `<button type="button" class="gm-dia room-${estado}" data-dia="${item.id}|${dia}" title="${escapeHtml(nombreEstado(estado))}"></button>`;
+          })
+          .join("")}`
+    )
+    .join("")}</div>`;
+  const alternativas = propuesta.combinaciones
+    .map(
+      (plan, indice) =>
+        `<p>${plan.segmentos.map((item) => escapeHtml(textoTramo(item))).join(" · ")} · cambio el ${isoATexto(plan.segmentos[1].desde)} <button type="button" class="btn-secondary" data-propuesta="${indice}">Revisar alternativa</button></p>`
+    )
+    .join("");
+  return `
+    <h3 class="mt-3 mb-1">Disponibles toda la estancia (${propuesta.completas.length})</h3>
+    ${propuesta.completas.map((item) => filaHabitacion(item, true)).join("") || "<p>Ninguna habitación cubre todas las noches.</p>"}
+    <h3 class="mt-3 mb-1">Disponibles solo una parte (${propuesta.parciales.length})</h3>
+    ${propuesta.parciales.map((item) => filaHabitacion(item, false)).join("") || "<p>Ninguna.</p>"}
+    <h3 class="mt-3 mb-1">Alternativas con cambio de habitación (${propuesta.combinaciones.length})</h3>
+    ${alternativas || `<p>${propuesta.descubiertas.length ? `No hay combinación. Nadie cubre ${propuesta.descubiertas.map((noche) => isoATexto(noche)).join(", ")}.` : "No hace falta cambiar de habitación, o no hay dos habitaciones que cubran el hueco."}</p>`}
+    <p class="gm-help">Una alternativa no reserva nada hasta que recepción la confirme con el cliente.</p>
+    ${detalle ? `<p class="gm-resumen">Habitación ${escapeHtml(habitacionPorId(seleccion.habitacionId)?.numero || "")} · ${isoATexto(seleccion.fecha)} · ${escapeHtml(detalle.texto)}</p>` : ""}
+    ${calendario}`;
 };
 
 const renderDisponibilidad = () => {
@@ -388,7 +440,7 @@ const renderHabitaciones = () => {
     <div class="table-scroll-wrap"><table class="hotel-table"><thead><tr><th>Número</th><th>Tipo</th><th>Estado real</th><th>Tarifa</th><th>Capacidad</th></tr></thead>
       <tbody>${lista
         .map(
-          (item) => `<tr><td>${escapeHtml(item.numero)}</td><td>${escapeHtml(item.tipo || "—")}</td><td>${escapeHtml(ocupacion(item))}</td><td>${formatCurrency(item.tarifa || 0)}</td><td>${item.capacidad || "—"}</td></tr>`
+          (item) => `<tr><td>${escapeHtml(item.numero)}</td><td>${escapeHtml(item.tipo || "—")}</td><td>${escapeHtml(nombreEstado(ocupacion(item)))}</td><td>${formatCurrency(item.tarifa || 0)}</td><td>${item.capacidad || "—"}</td></tr>`
         )
         .join("")}</tbody></table></div>
   `;
@@ -397,20 +449,22 @@ const renderHabitaciones = () => {
 const renderReservaciones = () => {
   const activas = state.reservaciones.filter((item) => ["pendiente", "confirmada"].includes(item.estado));
   const preReserva = state.precheck;
+  const plan = state.propuesta?.segmentos?.length > 1 ? state.propuesta : null;
   root().innerHTML = `
     ${tarjeta(
       "Nueva reservación",
       `<form id="form-reserva" class="hotel-form">
+        ${plan ? `<p>Esta alternativa todavía no está reservada. Recepción debe confirmarla con el cliente.</p>${plan.segmentos.map((item) => `<p>${escapeHtml(textoTramo(item))}</p>`).join("")}<p>Cambio el ${isoATexto(plan.segmentos[1].desde)}. <button type="button" class="btn-secondary" data-descartar-propuesta="1">Descartar alternativa</button></p>` : ""}
         <div class="cols-2">
           ${etiquetaCampo("Huésped", `<select name="clienteId" class="input-base" required><option value="">Buscar un cliente registrado</option>${state.clientes.filter((item) => item.activo !== false).map((item) => `<option value="${item.id}">${escapeHtml(item.nombre)}${item.dpi ? ` · DPI ${escapeHtml(item.dpi)}` : ""}</option>`).join("")}</select>`, "Si no aparece, créalo primero en Clientes. No hace falta volver a escribir sus datos.")}
           ${etiquetaCampo("Cómo indicar las fechas", `<select name="modoFecha" class="input-base"><option value="noches">Por cantidad de noches</option><option value="fechas">Por fechas exactas</option></select>`, "Puedes cambiar de modalidad. La entrada y las noches se conservan.")}
-          ${etiquetaCampo("Fecha de entrada", `<input name="fechaEntrada" type="date" class="input-base" required value="${escapeHtml(preReserva?.entrada || hoy())}" />`, "Día en que llega el huésped.")}
-          ${etiquetaCampo("Cantidad de noches", `<input name="noches" type="number" min="1" step="1" class="input-base" value="${preReserva?.noches || 1}" />`, "Ejemplo: entrada 30 de noviembre y 3 noches sale el 3 de diciembre.")}
-          ${etiquetaCampo("Fecha de salida", `<input name="fechaSalida" type="date" class="input-base" required value="${escapeHtml(preReserva?.salida || "")}" />`, "Se calcula sola en la modalidad por noches. El día de salida queda libre para otro huésped.")}
+          ${etiquetaCampo("Fecha de entrada", `<input name="fechaEntrada" type="date" class="input-base" required value="${escapeHtml(plan?.segmentos?.[0]?.desde || preReserva?.entrada || hoy())}" ${plan ? "readonly" : ""} />`, "Día en que llega el huésped.")}
+          ${etiquetaCampo("Cantidad de noches", `<input name="noches" type="number" min="1" step="1" class="input-base" value="${plan?.segmentos?.reduce((suma, item) => suma + item.noches, 0) || preReserva?.noches || 1}" ${plan ? "readonly" : ""} />`, "Ejemplo: entrada 30 de noviembre y 3 noches sale el 3 de diciembre.")}
+          ${etiquetaCampo("Fecha de salida", `<input name="fechaSalida" type="date" class="input-base" required value="${escapeHtml(plan?.segmentos?.at(-1)?.hasta || preReserva?.salida || "")}" ${plan ? "readonly" : ""} />`, "Se calcula sola en la modalidad por noches. El día de salida queda libre para otro huésped.")}
           ${etiquetaCampo("Cantidad de huéspedes", `<input name="cantidadHuespedes" type="number" min="1" value="1" class="input-base" />`, "Incluye al titular. No puede superar la capacidad sin autorización.")}
         </div>
         <p data-ficha-cliente class="gm-help">Al elegir un cliente aparecen su documento y su teléfono.</p>
-        ${etiquetaCampo("Habitación disponible", `<select name="habitacionId" class="input-base" required><option value="${escapeHtml(preReserva?.habitacionId || "")}">${preReserva?.habitacionId ? "Habitación elegida" : "Selecciona primero las fechas"}</option></select>`, "Solo aparecen habitaciones libres en esas fechas.")}
+        ${plan ? "" : etiquetaCampo("Habitación disponible", `<select name="habitacionId" class="input-base" required><option value="${escapeHtml(preReserva?.habitacionId || "")}">${preReserva?.habitacionId ? "Habitación elegida" : "Selecciona primero las fechas"}</option></select>`, "Solo aparecen habitaciones libres en esas fechas.")}
         <div class="gm-resumen" data-resumen>El total se calcula al indicar noches y habitación.</div>
         <details class="gm-fold">
           <summary>Anticipo, tarifa y acompañantes</summary>
@@ -466,6 +520,7 @@ const resumenReserva = (reserva) => {
       <p><strong>${escapeHtml(reserva.numero || "Reservación")}</strong> · ${escapeHtml(reserva.estado)}</p>
       <p>${escapeHtml(reserva.clienteNombre || cliente?.nombre || "Huésped")} · ${escapeHtml(documento)}</p>
       <p>Habitación ${escapeHtml(reserva.habitacionNumero || habitacion?.numero || "—")} · piso ${escapeHtml(habitacion?.piso || "—")}</p>
+      ${(reserva.segmentos || []).length > 1 ? reserva.segmentos.map((item) => `<p>Luego hab. ${escapeHtml(item.habitacionNumero || "")} del ${isoATexto(item.desde)} al ${isoATexto(item.hasta)}</p>`).join("") : ""}
       <p>Entrada ${isoATexto(reserva.fechaEntrada)} · Salida ${isoATexto(reserva.fechaSalida)} · ${noches} ${noches === 1 ? "noche" : "noches"}</p>
       <p>${reserva.cantidadHuespedes || 1} personas${acompanantes.length ? ` · Acompañantes: ${escapeHtml(acompanantes.join(", "))}` : " · Sin acompañantes"}</p>
       <p>Tarifa ${formatCurrency(reserva.tarifa || 0)} · Anticipo ${formatCurrency(reserva.anticipoMonto || 0)}</p>
@@ -809,7 +864,7 @@ const habitacionesParaRango = (desde, hasta, { esCheckIn = false, excluirReserva
   );
 
 const actualizarCotizacion = (form, origen = "") => {
-  if (!form) return;
+  if (!form || (form.id === "form-reserva" && state.propuesta?.segmentos?.length > 1)) return;
   const data = datosForm(form);
   const nombreSalida = form.id === "form-reserva" ? "fechaSalida" : "fechaSalidaPrevista";
   const fechas = resolverFechasEstadia({
@@ -1053,6 +1108,26 @@ root().addEventListener("click", async (event) => {
     render();
     return;
   }
+  const diaBloqueo = event.target.closest("[data-dia]")?.dataset.dia;
+  if (diaBloqueo) {
+    const [habitacionId, fecha] = diaBloqueo.split("|");
+    state.disponibilidad.seleccion = { habitacionId, fecha };
+    const caja = document.getElementById("disp-resultado");
+    if (caja) caja.innerHTML = htmlDisponibilidad();
+    return;
+  }
+  const propuestaElegida = event.target.closest("[data-propuesta]")?.dataset.propuesta;
+  if (propuestaElegida != null && state.planes?.[propuestaElegida]) {
+    state.propuesta = state.planes[propuestaElegida];
+    state.vista = "reservaciones";
+    render();
+    return;
+  }
+  if (event.target.closest("[data-descartar-propuesta]")) {
+    state.propuesta = null;
+    render();
+    return;
+  }
   const usar = event.target.closest("[data-usar]");
   if (usar) {
     const fechas = fechasDisponibilidad();
@@ -1279,6 +1354,32 @@ root().addEventListener("submit", async (event) => {
       });
       alertSuccess("Habitación guardada.");
       form.reset();
+    });
+    return;
+  }
+  if (form.id === "form-reserva" && state.propuesta?.segmentos?.length > 1) {
+    const plan = state.propuesta;
+    if (!data.clienteId) return alertError("Elige el huésped antes de confirmar la alternativa.");
+    if (!confirm("¿Confirmar esta alternativa con el cliente? Si una habitación ya no está libre, la reserva no se crea.")) return;
+    if (!boton.dataset.op) boton.dataset.op = nuevoId();
+    await conBoton(boton, async () => {
+      const resultado = await crearReservacion({
+        requestId: boton.dataset.op,
+        clienteId: data.clienteId,
+        habitacionId: plan.segmentos[0].habitacionId,
+        fechaEntrada: plan.segmentos[0].desde,
+        fechaSalida: plan.segmentos.at(-1).hasta,
+        cantidadHuespedes: Number(data.cantidadHuespedes || 1),
+        tarifa: plan.segmentos[0].tarifa || 0,
+        anticipo: { monto: Number(data.anticipo || 0), metodo: data.metodo },
+        observaciones: data.observaciones,
+        segmentos: plan.segmentos,
+        estado: "confirmada",
+        usuario: usuario()
+      });
+      boton.dataset.op = "";
+      state.propuesta = null;
+      alertSuccess(resultado.duplicado ? `La reservación ${resultado.numero} ya existía.` : `Reservación ${resultado.numero} registrada. El cambio de habitación queda propuesto, no se hace solo.`);
     });
     return;
   }

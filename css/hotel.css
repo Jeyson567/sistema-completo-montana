@@ -58,6 +58,8 @@
 .room-ocupada .room-status { background: #8f3d3a; color: white; }
 .room-reservada { background: #fbf8f1; }
 .room-reservada .room-status { background: #c6a36a; color: #172b2a; }
+.room-reservada_proxima { background: #f7f4ee; border-style: dashed; }
+.room-reservada_proxima .room-status { background: #8c7344; color: #f3efe6; }
 .room-limpieza { background: #f4f7fb; }
 .room-limpieza .room-status { background: #355c86; color: white; }
 .room-mantenimiento { background: #f4f3f1; }
@@ -119,7 +121,7 @@
   font-size: 0.72rem;
 }
 .gm-cal b { font-weight: 700; }
-.gm-dia { height: 22px; border-radius: 6px; display: block; }
+button.gm-dia { height: 22px; border-radius: 6px; display: block; border: 0; padding: 0; width: 100%; cursor: pointer; }
 .gm-fold { border-top: 1px solid #e3dac8; padding-top: 0.6rem; }
 .gm-fold summary { cursor: pointer; font-weight: 700; color: #172b2a; }
 
