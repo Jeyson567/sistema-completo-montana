@@ -23,6 +23,7 @@ import {
   listenReservaciones,
   listenVentasHotel,
   realizarCheckIn,
+  cambiarCantidadHuespedes,
   trasladarHabitacion,
   realizarCheckout,
   registrarCargoManual,
@@ -66,6 +67,9 @@ import {
   resumirMovimientos,
   separarCuentasEstadia,
   tarifaDeHabitacion,
+  tarifaParaPersonas,
+  totalPorNoches,
+  prepararCambioTarifa,
   textoInformeHabitaciones,
   urlWhatsapp
 } from "../../js/hotel-logic.js";
@@ -93,7 +97,7 @@ const state = {
   propuesta: null,
   seleccionReserva: null,
   reservaForm: { modo: "noches", entrada: "", noches: 1, salida: "", personas: 1 },
-  disponibilidad: { modo: "noches", entrada: "", noches: 1, salida: "", piso: "", tipo: "", capacidad: "", tarifa: "", calendario: false },
+  disponibilidad: { modo: "noches", entrada: "", noches: 1, salida: "", personas: 1, piso: "", tipo: "", capacidad: "", tarifa: "", calendario: false },
   estadiaId: "",
   clienteId: "",
   borradorContacto: null,
@@ -149,15 +153,19 @@ const opcionesTraslado = (estadia) => {
     )
     .sort((a, b) => compararNumeroHabitacion(a.numero, b.numero))
     .map((item) => {
-      const diff = diferenciaTraslado({
-        tarifaActual: estadia.tarifa,
-        tarifaNueva: tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {}),
-        desde: estadia.fechaEntrada,
-        hasta: estadia.fechaSalidaPrevista,
-        hoy: hoy()
-      });
-      const signo = diff.total === 0 ? "misma tarifa" : diff.total > 0 ? `+${formatCurrency(diff.total)}` : formatCurrency(diff.total);
-      return `<option value="${item.id}">${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · ${capacidadDe(item)} personas · ${signo}</option>`;
+      const personas = Math.max(1, Number(estadia.cantidadHuespedes) || 1);
+      const cotizacion = tarifaParaPersonas(item, personas);
+      const diff = cotizacion.ok
+        ? diferenciaTraslado({
+            tarifaActual: estadia.tarifa,
+            tarifaNueva: cotizacion.tarifa,
+            desde: estadia.fechaEntrada,
+            hasta: estadia.fechaSalidaPrevista,
+            hoy: hoy()
+          })
+        : null;
+      const signo = !cotizacion.ok ? cotizacion.motivo : diff.total === 0 ? "misma tarifa" : diff.total > 0 ? `+${formatCurrency(diff.total)}` : formatCurrency(diff.total);
+      return `<option value="${item.id}">${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · capacidad ${capacidadDe(item)} · ${personas} huéspedes · ${escapeHtml(signo)}</option>`;
     })
     .join("");
 };
@@ -198,7 +206,7 @@ const tarjeta = (titulo, cuerpo) =>
 const tarjetaHabitacion = (item) => {
   const ficha = resumenEstadoHabitacion(item, contexto());
   const estadia = item.estadiaActivaId ? estadiaPorId(item.estadiaActivaId) : null;
-  const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
+  const tarifas = textoTarifasConfiguradas(item);
   const fechas = [
     ficha.proximaEntrada ? `Entrada ${isoATexto(ficha.proximaEntrada)}` : "",
     ficha.proximaSalida ? `Salida ${isoATexto(ficha.proximaSalida)}` : ""
@@ -207,7 +215,7 @@ const tarjetaHabitacion = (item) => {
     <span class="room-status">${escapeHtml(nombreEstado(ficha.estado))}</span>
     <strong class="room-number">${escapeHtml(item.numero || "—")}</strong>
     <span class="room-type">${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")}</span>
-    <span class="room-meta">${item.capacidad ? `${escapeHtml(String(item.capacidad))} personas · ` : ""}${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}</span>
+    <span class="room-meta">${item.capacidad ? `${escapeHtml(String(item.capacidad))} personas · ` : ""}${escapeHtml(tarifas)}</span>
     ${fechas ? `<span class="room-meta">${escapeHtml(fechas)}</span>` : ""}
     ${ficha.reservaFutura && ficha.estado !== "reservada_proxima" ? `<span class="room-meta">Tiene una reserva futura</span>` : ""}
     <p>${escapeHtml(ficha.estado === "ocupada" ? estadia?.clienteNombre || item.huesped || "" : "")}</p>
@@ -259,7 +267,10 @@ const habitacionesConsulta = (fechas) => {
     if (filtros.piso && String(item.piso || "Sin piso") !== filtros.piso) return false;
     if (filtros.tipo && String(item.tipo || "").toLowerCase() !== filtros.tipo.toLowerCase()) return false;
     if (filtros.capacidad && Number(item.capacidad || 0) < Number(filtros.capacidad)) return false;
-    if (filtros.tarifa && tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {}) > Number(filtros.tarifa)) return false;
+    if (filtros.tarifa) {
+      const cotizacion = tarifaParaPersonas(item, Math.max(1, Number(filtros.personas) || 1));
+      if (!cotizacion.ok || cotizacion.tarifa > Number(filtros.tarifa)) return false;
+    }
     return true;
   }).map((item) => ({
     item,
@@ -277,20 +288,76 @@ const habitacionesConsulta = (fechas) => {
 
 const contextoDisponibilidad = () => ({
   ...contexto(),
+  personas: Math.max(1, Number(state.disponibilidad.personas) || 1),
   tarifasPorTipo: state.config?.tarifasPorTipo || {}
 });
 
-const textoTramo = (item) =>
-  `Hab. ${item.numero || item.habitacionNumero || "—"} del ${isoATexto(item.desde)} al ${isoATexto(item.hasta)} · ${item.noches} ${item.noches === 1 ? "noche" : "noches"}${item.tarifa ? ` · ${formatCurrency(item.tarifa)}` : ""}`;
+const textoTarifasConfiguradas = (habitacion) => {
+  const mapa = habitacion?.tarifasPorPersonas;
+  const partes = mapa && typeof mapa === "object"
+    ? Object.keys(mapa)
+        .map((clave) => Number(clave))
+        .filter((cantidad) => Number.isInteger(cantidad) && cantidad > 0 && Number.isFinite(Number(mapa[String(cantidad)])))
+        .sort((a, b) => a - b)
+        .map((cantidad) => `${cantidad}: ${formatCurrency(mapa[String(cantidad)])}`)
+    : [];
+  if (partes.length) return partes.join(" · ");
+  const referencia = Number(habitacion?.tarifa) > 0 ? ` Referencia anterior ${formatCurrency(habitacion.tarifa)}.` : "";
+  return `Sin precio por cantidad.${referencia}`;
+};
+
+const htmlCamposTarifa = (mapa = {}) => {
+  const campos = [];
+  for (let cantidad = 1; cantidad <= 8; cantidad += 1) {
+    const valor = mapa?.[String(cantidad)];
+    const escrito = valor === undefined || valor === null || valor === "" ? "" : escapeHtml(String(valor));
+    campos.push(
+      etiquetaCampo(
+        `Tarifa para ${cantidad} ${cantidad === 1 ? "persona" : "personas"}`,
+        `<input name="tarifaPersona${cantidad}" type="number" min="0" step="0.01" class="input-base" value="${escrito}" placeholder="Sin precio" />`,
+        "Vacío: esa cantidad no tiene precio. No se calcula multiplicando."
+      )
+    );
+  }
+  return campos.join("");
+};
+
+const tarifasDesdeFormulario = (data) => {
+  const capacidad = Math.max(1, Math.floor(Number(data.capacidad) || 1));
+  const mapa = {};
+  for (let cantidad = 1; cantidad <= Math.min(capacidad, 8); cantidad += 1) {
+    const crudo = data[`tarifaPersona${cantidad}`];
+    if (crudo === undefined || crudo === "") continue;
+    const numero = Number(crudo);
+    if (Number.isFinite(numero) && numero >= 0) mapa[String(cantidad)] = round2(numero);
+  }
+  return mapa;
+};
+
+const textoTramo = (item) => {
+  const noches = Number(item.noches) || 0;
+  const precio = item.tarifa === null || item.tarifa === undefined ? " · falta configurar el precio" : ` · ${formatCurrency(item.tarifa)} por noche`;
+  return `Hab. ${item.numero || item.habitacionNumero || "—"} del ${isoATexto(item.desde)} al ${isoATexto(item.hasta)} · ${noches} ${noches === 1 ? "noche" : "noches"}${precio}`;
+};
 
 const htmlDisponibilidad = () => {
   const fechas = fechasDisponibilidad();
   if (!fechas.ok) return `<p>${escapeHtml(fechas.error)}</p>`;
-  const propuesta = proponerAlternativas(habitacionesConsulta(fechas).map((fila) => fila.item), fechas.entrada, fechas.salida, contextoDisponibilidad());
+  const personas = Math.max(1, Number(state.disponibilidad.personas) || 1);
+  const propuesta = proponerAlojamiento(
+    habitacionesConsulta(fechas).map((fila) => fila.item),
+    fechas.entrada,
+    fechas.salida,
+    personas,
+    contextoDisponibilidad()
+  );
   state.planes = propuesta.combinaciones;
   const filaHabitacion = (analisis, accion) => {
     const item = analisis.habitacion;
-    const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
+    const cotizacion = tarifaParaPersonas(item, personas);
+    const precio = cotizacion.ok
+      ? `${formatCurrency(cotizacion.tarifa)} por noche · ${personas} ${personas === 1 ? "persona" : "personas"}${analisis.cobertura === "completa" ? ` · total ${formatCurrency(totalPorNoches(cotizacion.tarifa, analisis.libres.length))}` : ""}`
+      : cotizacion.motivo;
     const vistos = new Set();
     const conflictos = [];
     for (const noche of analisis.bloqueadas || []) {
@@ -303,8 +370,8 @@ const htmlDisponibilidad = () => {
     const nota = analisis.cobertura === "parcial"
       ? ` Libre ${analisis.libres.map((noche) => isoATexto(noche)).join(", ")}. Conflicto: ${conflictos.join("; ")}.`
       : "";
-    return `<p>${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")} · ${item.capacidad || "—"} personas · ${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}${escapeHtml(nota)}${
-      accion
+    return `<p>${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · piso ${escapeHtml(item.piso || "—")} · capacidad ${item.capacidad || "—"} · ${escapeHtml(precio)}${escapeHtml(nota)}${
+      accion && cotizacion.ok
         ? ` <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="reserva">Reservar</button> <button type="button" class="btn-secondary" data-usar="${item.id}" data-accion="checkin">Check-in</button>`
         : ""
     }</p>`;
@@ -334,8 +401,11 @@ const htmlDisponibilidad = () => {
     )
     .join("");
   return `
-    <h3 class="mt-3 mb-1">Disponibles toda la estancia (${propuesta.completas.length})</h3>
-    ${propuesta.completas.map((item) => filaHabitacion(item, true)).join("") || "<p>Ninguna habitación cubre todas las noches.</p>"}
+    <p class="gm-help">Precios para ${personas} ${personas === 1 ? "persona" : "personas"}. Una tarifa de otra cantidad no se muestra.</p>
+    <h3 class="mt-3 mb-1">Disponibles con capacidad suficiente (${propuesta.suficientes.length})</h3>
+    ${propuesta.suficientes.map((item) => filaHabitacion(item, true)).join("") || "<p>Ninguna habitación cubre todas las noches y esa cantidad de huéspedes.</p>"}
+    <h3 class="mt-3 mb-1">Libres, con menos capacidad (${propuesta.pequenas.length})</h3>
+    ${propuesta.pequenas.map((item) => filaHabitacion(item, false)).join("") || "<p>Ninguna.</p>"}
     <h3 class="mt-3 mb-1">Disponibles solo una parte (${propuesta.parciales.length})</h3>
     ${propuesta.parciales.map((item) => filaHabitacion(item, false)).join("") || "<p>Ninguna.</p>"}
     <h3 class="mt-3 mb-1">Alternativas con cambio de habitación (${propuesta.combinaciones.length})</h3>
@@ -359,6 +429,7 @@ const renderDisponibilidad = () => {
         ${etiquetaCampo("Salida", `<input name="salida" type="date" class="input-base" value="${escapeHtml(datos.salida || "")}" />`, "En la modalidad por noches se calcula sola.")}
         ${etiquetaCampo("Piso", `<select name="piso" class="input-base"><option value="">Todos</option>${pisos.map((item) => `<option ${datos.piso === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>`)}
         ${etiquetaCampo("Tipo", `<select name="tipo" class="input-base"><option value="">Todos</option>${tipos.map((item) => `<option ${datos.tipo === item ? "selected" : ""}>${escapeHtml(item)}</option>`).join("")}</select>`)}
+        ${etiquetaCampo("Huéspedes", `<input name="personas" type="number" min="1" class="input-base" value="${escapeHtml(String(datos.personas || 1))}" />`, "El precio que se muestra es el de esta cantidad.")}
         ${etiquetaCampo("Capacidad mínima", `<input name="capacidad" type="number" min="1" class="input-base" value="${escapeHtml(datos.capacidad || "")}" placeholder="Sin mínimo" />`)}
         ${etiquetaCampo("Tarifa máxima", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="${escapeHtml(datos.tarifa || "")}" placeholder="Sin máximo" />`)}
       </div>
@@ -469,12 +540,13 @@ const renderHabitaciones = () => {
           ${etiquetaCampo("Nombre o descripción", `<input name="descripcion" class="input-base" placeholder="Ejemplo: vista al jardín" />`)}
           ${etiquetaCampo("Piso", `<input name="piso" class="input-base" placeholder="Ejemplo: 1" />`, "El plano agrupa las habitaciones por este dato.")}
           ${etiquetaCampo("Tipo", `<input name="tipo" class="input-base" value="Estándar" placeholder="Ejemplo: doble" />`, "Si no hay tarifa propia, puede heredar la tarifa de este tipo.")}
-          ${etiquetaCampo("Capacidad máxima", `<input name="capacidad" type="number" min="1" class="input-base" value="2" />`)}
-          ${etiquetaCampo("Tarifa por noche", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="0" />`, "Ejemplo: 250.")}
+          ${etiquetaCampo("Capacidad máxima", `<input name="capacidad" type="number" min="1" class="input-base" value="2" />`, "Se guarda un precio distinto por cada cantidad, hasta esta capacidad.")}
         </div>
-        <details class="gm-fold"><summary>Tarifa personalizada y notas</summary>
+        ${esAdmin() ? `<div class="cols-2">${htmlCamposTarifa()}</div>` : `<p class="gm-help">Las tarifas por cantidad de personas las configura administración.</p>`}
+        <details class="gm-fold"><summary>Tarifa de referencia y notas</summary>
           <div class="hotel-form mt-3">
-          ${etiquetaCampo("Tarifa personalizada", `<input name="tarifaPersonalizada" type="number" min="0" step="0.01" class="input-base" placeholder="Vacío si usa la tarifa base" />`)}
+          ${etiquetaCampo("Tarifa de referencia", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="0" />`, "No se usa al reservar si existe el precio de esa cantidad. Las reservas ya hechas conservan su tarifa.")}
+          ${etiquetaCampo("Tarifa personalizada", `<input name="tarifaPersonalizada" type="number" min="0" step="0.01" class="input-base" placeholder="Vacío si usa la tarifa de referencia" />`)}
           ${etiquetaCampo("Estado inicial", `<select name="estado" class="input-base"><option value="disponible">Disponible</option><option value="limpieza">En limpieza</option><option value="mantenimiento">En mantenimiento</option></select>`)}
           ${etiquetaCampo("Características", `<input name="caracteristicas" class="input-base" placeholder="Ejemplo: dos camas" />`)}
           ${etiquetaCampo("Observaciones", `<textarea name="observaciones" class="input-base"></textarea>`)}
@@ -483,10 +555,10 @@ const renderHabitaciones = () => {
         <button class="btn-primary" type="submit">Guardar habitación</button>
       </form>`
     )}
-    <div class="table-scroll-wrap"><table class="hotel-table"><thead><tr><th>Número</th><th>Tipo</th><th>Estado real</th><th>Tarifa</th><th>Capacidad</th></tr></thead>
+    <div class="table-scroll-wrap"><table class="hotel-table"><thead><tr><th>Número</th><th>Tipo</th><th>Estado real</th><th>Tarifas por cantidad</th><th>Capacidad</th></tr></thead>
       <tbody>${lista
         .map(
-          (item) => `<tr><td>${escapeHtml(item.numero)}</td><td>${escapeHtml(item.tipo || "—")}</td><td>${escapeHtml(nombreEstado(ocupacion(item)))}</td><td>${formatCurrency(item.tarifa || 0)}</td><td>${item.capacidad || "—"}</td></tr>`
+          (item) => `<tr><td>${escapeHtml(item.numero)}</td><td>${escapeHtml(item.tipo || "—")}</td><td>${escapeHtml(nombreEstado(ocupacion(item)))}</td><td>${escapeHtml(textoTarifasConfiguradas(item))}</td><td>${item.capacidad || "—"}</td></tr>`
         )
         .join("")}</tbody></table></div>
   `;
@@ -510,16 +582,17 @@ const htmlOpcionesReserva = () => {
   const personas = Math.max(1, Number(state.reservaForm.personas || 1));
   const plan = state.propuesta?.segmentos?.length > 1 ? state.propuesta : null;
   if (plan) {
-    const total = round2(plan.segmentos.reduce((suma, item) => suma + item.noches * Number(item.tarifa || 0), 0));
-    return `<p>Alternativa pendiente de aceptación. No reserva nada hasta confirmar.</p>${plan.segmentos.map((item) => `<p>${escapeHtml(textoTramo(item))}</p>`).join("")}<p>Cambio el ${isoATexto(plan.segmentos[1].desde)}. Total ${formatCurrency(total)}. <button type="button" class="btn-secondary" data-descartar-propuesta="1">Descartar alternativa</button></p>`;
+    const faltaPrecio = plan.segmentos.some((item) => item.tarifa === null || item.tarifa === undefined);
+    const total = faltaPrecio ? null : round2(plan.segmentos.reduce((suma, item) => suma + item.noches * Number(item.tarifa || 0), 0));
+    return `<p>Alternativa pendiente de aceptación. No reserva nada hasta confirmar.</p>${plan.segmentos.map((item) => `<p>${escapeHtml(textoTramo(item))}</p>`).join("")}<p>Cambio el ${isoATexto(plan.segmentos[1].desde)}. ${faltaPrecio ? "Falta configurar el precio de un tramo." : `Total ${formatCurrency(total)}`} <button type="button" class="btn-secondary" data-descartar-propuesta="1">Descartar alternativa</button></p>`;
   }
   const alojamiento = proponerAlojamiento(state.habitaciones, fechas.entrada, fechas.salida, personas, contextoDisponibilidad());
   state.alojamiento = alojamiento;
   const elegir = (id, texto) => `<button type="button" class="btn-secondary" data-elegir-hab="${id}">${texto}</button>`;
   const linea = (analisis, accion) => {
     const item = analisis.habitacion;
-    const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
-    const total = round2(tarifa * analisis.libres.length);
+    const cotizacion = tarifaParaPersonas(item, personas);
+    const total = cotizacion.ok ? totalPorNoches(cotizacion.tarifa, analisis.libres.length) : null;
     const conflictos = [];
     const vistos = new Set();
     for (const noche of analisis.bloqueadas || []) {
@@ -531,13 +604,19 @@ const htmlOpcionesReserva = () => {
     }
     const cupo = analisis.cabe ? `Cabe ${analisis.capacidad} personas` : `Solo ${analisis.capacidad} personas, no cubre ${personas}`;
     const nota = analisis.cobertura === "parcial" ? ` Libre: ${analisis.libres.map((noche) => isoATexto(noche)).join(", ")}. Conflicto: ${conflictos.join("; ")}.` : "";
-    return `<p>Hab. ${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · ${cupo} · ${formatCurrency(tarifa)} por noche${analisis.cobertura === "completa" ? ` · total ${formatCurrency(total)}` : ""}${escapeHtml(nota)} ${accion || ""}</p>`;
+    const precio = cotizacion.ok
+      ? `${formatCurrency(cotizacion.tarifa)} por noche · ${personas} ${personas === 1 ? "persona" : "personas"}${analisis.cobertura === "completa" ? ` · total ${formatCurrency(total)}` : ""}`
+      : cotizacion.motivo;
+    return `<p>Hab. ${escapeHtml(item.numero || "—")} · ${escapeHtml(item.tipo || "Sin tipo")} · ${cupo} · ${escapeHtml(precio)}${escapeHtml(nota)} ${cotizacion.ok ? accion || "" : ""}</p>`;
   };
   const grupos = (alojamiento.grupos || [])
     .map((grupo, indice) => {
-      const total = round2(grupo.habitaciones.reduce((suma, item) => suma + item.tarifa * fechas.noches, 0));
-      const texto = grupo.habitaciones.map((item) => `hab. ${item.numero} (${item.capacidad})`).join(" + ");
-      return `<p>${escapeHtml(texto)} · ${grupo.capacidad} personas · total ${formatCurrency(total)} <button type="button" class="btn-secondary" data-elegir-grupo="${indice}">Usar estas habitaciones</button></p>`;
+      const faltante = grupo.habitaciones.find((item) => item.tarifa === null || item.tarifa === undefined);
+      const texto = grupo.habitaciones
+        .map((item) => `hab. ${item.numero} · ${item.personas} ${item.personas === 1 ? "persona" : "personas"} · ${item.tarifa == null ? "falta configurar el precio" : formatCurrency(item.tarifa)}`)
+        .join(" + ");
+      const total = faltante ? faltante.tarifaMotivo || "Falta configurar el precio." : formatCurrency(round2(grupo.habitaciones.reduce((suma, item) => suma + totalPorNoches(item.tarifa, fechas.noches), 0)));
+      return `<p>${escapeHtml(texto)} · ${grupo.capacidad} personas · ${escapeHtml(String(total))} ${faltante ? "" : `<button type="button" class="btn-secondary" data-elegir-grupo="${indice}">Usar estas habitaciones</button>`}</p>`;
     })
     .join("");
   const cambios = alojamiento.combinaciones
@@ -559,6 +638,7 @@ const htmlOpcionesReserva = () => {
   return `
     ${avisoConocido}
     ${marcada}
+    <p class="gm-help">Precios para ${personas} ${personas === 1 ? "persona" : "personas"}.</p>
     <h3 class="mt-3 mb-1">Disponibles toda la estancia (${alojamiento.suficientes.length})</h3>
     ${alojamiento.suficientes.map((item) => linea(item, elegir(item.habitacion.id, "Reservar esta"))).join("") || "<p>Ninguna habitación libre cubre todas las noches y la cantidad de personas.</p>"}
     <h3 class="mt-3 mb-1">Libres, con menos capacidad (${alojamiento.pequenas.length})</h3>
@@ -597,7 +677,7 @@ const renderReservaciones = () => {
         <details class="gm-fold">
           <summary>Anticipo, tarifa y acompañantes</summary>
           <div class="hotel-form mt-3">
-            ${etiquetaCampo("Precio por noche", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="${preReserva?.tarifa ?? 0}" />`)}
+            ${etiquetaCampo("Precio por noche", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="${preReserva?.tarifa ?? ""}" placeholder="Sale de la cantidad de huéspedes" />`, esAdmin() ? "Vacío usa el precio configurado para esa cantidad. Otro número solo lo guarda administración." : "Usa el precio configurado para esa cantidad.")}
             ${etiquetaCampo("Anticipo", `<input name="anticipo" type="number" min="0" step="0.01" class="input-base" value="0" />`, "Cero no crea un pago.")}
             ${etiquetaCampo("Método", `<select name="metodo" class="input-base">${opcionesMetodo()}</select>`)}
             ${etiquetaCampo("Estado", `<select name="estado" class="input-base"><option value="confirmada">Confirmada</option><option value="pendiente">Pendiente</option></select>`)}
@@ -628,6 +708,10 @@ const renderReservaciones = () => {
                 ? `<details class="gm-fold"><summary>Más</summary>
                    <button class="btn-secondary" type="button" data-reserva="${item.id}" data-estado-reserva="no_presentada">No presentada</button>
                    <button class="btn-danger" type="button" data-reserva="${item.id}" data-estado-reserva="cancelada">Cancelar</button>
+                   <form id="form-personas-reserva" class="hotel-form mt-2" data-reserva-id="${item.id}">
+                     ${etiquetaCampo("Nueva cantidad de huéspedes", `<input name="cantidad" type="number" min="1" class="input-base" value="${item.cantidadHuespedes || 1}" />`, "Muestra el precio anterior y el nuevo antes de guardar. El anticipo no cambia.")}
+                     <button class="btn-secondary" type="submit">Revisar cambio de huéspedes</button>
+                   </form>
                    </details>`
                 : ""
             }</td>
@@ -652,7 +736,7 @@ const resumenReserva = (reserva) => {
       ${(reserva.segmentos || []).length > 1 ? reserva.segmentos.map((item) => `<p>Luego hab. ${escapeHtml(item.habitacionNumero || "")} del ${isoATexto(item.desde)} al ${isoATexto(item.hasta)}</p>`).join("") : ""}
       <p>Entrada ${isoATexto(reserva.fechaEntrada)} · Salida ${isoATexto(reserva.fechaSalida)} · ${noches} ${noches === 1 ? "noche" : "noches"}</p>
       <p>${reserva.cantidadHuespedes || 1} personas${acompanantes.length ? ` · Acompañantes: ${escapeHtml(acompanantes.join(", "))}` : " · Sin acompañantes"}</p>
-      <p>Tarifa ${formatCurrency(reserva.tarifa || 0)} · Anticipo ${formatCurrency(reserva.anticipoMonto || 0)}</p>
+      <p>Tarifa aplicada ${formatCurrency(reserva.tarifa || 0)} · ${reserva.cantidadHuespedes || 1} huéspedes · Anticipo ${formatCurrency(reserva.anticipoMonto || 0)}</p>
       ${reserva.observaciones ? `<p>${escapeHtml(reserva.observaciones)}</p>` : ""}
     </div>`;
 };
@@ -697,7 +781,7 @@ const renderCheckin = () => {
         <summary>Acompañantes, tarifa y notas</summary>
         <div class="hotel-form mt-3">
           ${etiquetaCampo("Acompañantes", `<textarea name="acompanantes" class="input-base" placeholder="Un nombre por línea">${escapeHtml((reserva?.huespedesAdicionales || []).map((item) => item.nombre).join("\n"))}</textarea>`)}
-          ${etiquetaCampo("Tarifa por noche", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" ${esAdmin() || !reserva ? "" : "readonly"} value="${reserva?.tarifa ?? tarifaDeHabitacion(habitacionPorId(habitacionInicial), state.config?.tarifasPorTipo || {})}" />`, reserva && !esAdmin() ? "La tarifa acordada solo la cambia administración." : "Se guarda en la estadía.")}
+          ${etiquetaCampo("Tarifa por noche", `<input name="tarifa" type="number" min="0" step="0.01" class="input-base" ${esAdmin() || !reserva ? "" : "readonly"} value="${reserva?.tarifa ?? ""}" placeholder="Precio de esa cantidad" />`, reserva ? "Esta es la tarifa guardada en la reservación. Un cambio de configuración no la modifica." : "Se copia el precio configurado para la cantidad de huéspedes.")}
           ${etiquetaCampo("Anticipo", `<input name="anticipo" type="number" min="0" step="0.01" class="input-base" value="${reserva?.anticipoMonto || 0}" />`, reserva?.anticipoMonto ? "Déjalo igual para aplicar el anticipo ya cobrado, sin registrarlo otra vez." : "Cero no crea un pago.")}
           ${etiquetaCampo("Método", `<select name="metodo" class="input-base">${opcionesMetodo(reserva?.anticipoMetodo || "efectivo")}</select>`)}
           ${etiquetaCampo("Observaciones", `<textarea name="observaciones" class="input-base">${escapeHtml(reserva?.observaciones || "")}</textarea>`)}
@@ -739,6 +823,8 @@ const renderCuentas = () => {
     ${tarjeta(
       `${estadia.numero} · Habitación ${estadia.habitacionNumero} · ${estadia.clienteNombre}`,
       `<p>Entrada ${isoATexto(estadia.fechaEntrada)} ${escapeHtml(estadia.horaEntrada || "")} · Salida prevista ${isoATexto(estadia.fechaSalidaPrevista)}</p>
+       <p>${estadia.cantidadHuespedes || 1} huéspedes · tarifa de apertura ${formatCurrency(estadia.tarifa || 0)} por noche</p>
+       ${(estadia.cambiosHuespedes || []).map((item) => `<p>Cambio a ${item.cantidadNueva} huéspedes el ${escapeHtml(item.fecha || "")} ${escapeHtml(item.hora || "")} por ${escapeHtml(item.usuarioNombre || "")}. ${formatCurrency(item.tarifaAnterior || 0)} → ${formatCurrency(item.tarifaNueva || 0)} · diferencia ${formatCurrency(item.total || 0)} en ${item.noches || 0} noches.</p>`).join("")}
        <p>Cuenta: <strong>${escapeHtml(estadia.cuentaEstado || "")}</strong> · Estadía: <strong>${escapeHtml(estadia.estado)}</strong></p>
        <p>Cargos ${formatCurrency(estadia.totalCargos || 0)} · Pagado ${formatCurrency(estadia.totalPagado || 0)} · Créditos ${formatCurrency(estadia.totalCreditos || 0)}</p>
        <p class="text-2xl font-bold">Saldo ${formatCurrency(saldo)}</p>
@@ -818,7 +904,13 @@ const renderCuentas = () => {
       estadia.estado === "abierta"
         ? tarjeta(
             "Check-out",
-            `<form id="form-traslado" class="hotel-form mt-3">
+            `<form id="form-personas-estadia" class="hotel-form mt-3">
+              <h3 class="font-bold">Cambiar cantidad de huéspedes</h3>
+              <p class="gm-help">La tarifa de apertura y los cargos ya registrados no se modifican. La diferencia, si la confirmas, se agrega solo por las noches que faltan.</p>
+              ${etiquetaCampo("Nueva cantidad", `<input name="cantidad" type="number" min="1" class="input-base" value="${estadia.cantidadHuespedes || 1}" />`)}
+              <button class="btn-secondary" type="submit">Revisar cambio de huéspedes</button>
+            </form>
+            <form id="form-traslado" class="hotel-form mt-3">
               <h3 class="font-bold">Cambiar / trasladar habitación</h3>
               <p class="gm-help">Sigue la misma estadía, el mismo huésped y la misma cuenta. No se cierra ni se crea otra. Lo ya cobrado no cambia.</p>
               ${etiquetaCampo("Habitación nueva", `<select name="habitacionNuevaId" class="input-base" required><option value="">Selecciona una habitación libre para las noches que faltan</option>${opcionesTraslado(estadia)}</select>`)}
@@ -1060,10 +1152,8 @@ const renderConfig = () => {
 const etiquetaCampo = (titulo, control, ayuda = "") =>
   `<label class="gm-field"><span class="gm-label">${titulo}</span>${control}${ayuda ? `<small class="gm-help">${escapeHtml(ayuda)}</small>` : ""}</label>`;
 
-const textoHabitacion = (item) => {
-  const tarifa = tarifaDeHabitacion(item, state.config?.tarifasPorTipo || {});
-  return `${item.numero || "—"} · ${item.tipo || "Sin tipo"} · ${item.capacidad || "—"} personas · ${tarifa ? formatCurrency(tarifa) : "Sin tarifa"}`;
-};
+const textoHabitacion = (item) =>
+  `${item.numero || "—"} · ${item.tipo || "Sin tipo"} · ${item.capacidad || "—"} personas · ${textoTarifasConfiguradas(item)}`;
 
 const habitacionesParaRango = (desde, hasta, { esCheckIn = false, excluirReservacionId = null } = {}) =>
   state.habitaciones.filter((item) =>
@@ -1115,11 +1205,22 @@ const actualizarCotizacion = (form, origen = "") => {
     }
   }
   const habitacion = habitacionPorId(select?.value);
+  const personasCotizacion = Math.max(1, Number(data.cantidadHuespedes || 1));
+  const reservaCotizacion = data.reservacionId ? state.reservaciones.find((item) => item.id === data.reservacionId) : null;
+  const mismaReserva = Boolean(
+    reservaCotizacion && habitacion?.id === reservaCotizacion.habitacionId && personasCotizacion === Math.max(1, Number(reservaCotizacion.cantidadHuespedes) || 1)
+  );
+  const cotizacion = mismaReserva
+    ? { ok: true, tarifa: round2(reservaCotizacion.tarifa || 0), motivo: "" }
+    : habitacion
+      ? tarifaParaPersonas(habitacion, personasCotizacion)
+      : null;
   const tarifaInput = form.querySelector("[name=tarifa]");
-  if (habitacion && tarifaInput && origen === "habitacionId") {
-    tarifaInput.value = String(tarifaDeHabitacion(habitacion, state.config?.tarifasPorTipo || {}));
+  const puedeRecotizar = !reservaCotizacion || esAdmin();
+  if (tarifaInput && cotizacion && puedeRecotizar && origen !== "tarifa" && (origen === "habitacionId" || origen === "cantidadHuespedes" || tarifaInput.value === "")) {
+    tarifaInput.value = cotizacion.ok ? String(cotizacion.tarifa) : "";
   }
-  const tarifa = Number(tarifaInput?.value || 0);
+  const tarifa = Number(tarifaInput?.value || (cotizacion?.ok ? cotizacion.tarifa : 0));
   const anticipo = Number(form.querySelector("[name=anticipo]")?.value || 0);
   const total = round2(tarifa * fechas.noches);
   const saldo = round2(total - Math.min(anticipo, total));
@@ -1127,6 +1228,7 @@ const actualizarCotizacion = (form, origen = "") => {
     resumen.innerHTML = `
       <p>Salida calculada: <strong>${isoATexto(fechas.salida)}</strong> · ${fechas.noches} ${fechas.noches === 1 ? "noche" : "noches"}</p>
       ${habitacion ? `<p>${escapeHtml(textoHabitacion(habitacion))}</p>` : `<p>Elige una habitación libre para ver el precio.</p>`}
+      <p>${cotizacion?.ok ? `${personasCotizacion} ${personasCotizacion === 1 ? "persona" : "personas"} · ${formatCurrency(cotizacion.tarifa)} por noche` : escapeHtml(cotizacion?.motivo || "Indica la habitación y la cantidad.")}</p>
       <p>Hospedaje: <strong>${formatCurrency(total)}</strong></p>
       <p>Anticipo: ${formatCurrency(Math.max(0, anticipo))}</p>
       <p>Saldo pendiente: <strong>${formatCurrency(Math.max(0, saldo))}</strong></p>`;
@@ -1219,6 +1321,7 @@ root().addEventListener("input", (event) => {
       piso: data.piso || "",
       tipo: data.tipo || "",
       capacidad: data.capacidad || "",
+      personas: Number(data.personas || 1),
       tarifa: data.tarifa || ""
     };
     const fechas = fechasDisponibilidad();
@@ -1359,6 +1462,9 @@ root().addEventListener("click", async (event) => {
   if (elegirHab) {
     state.seleccionReserva = { habitacionId: elegirHab };
     state.propuesta = null;
+    const cotizacionElegida = tarifaParaPersonas(habitacionPorId(elegirHab), Math.max(1, Number(state.reservaForm.personas) || 1));
+    const tarifaElegida = document.querySelector("#form-reserva [name=tarifa]");
+    if (tarifaElegida) tarifaElegida.value = cotizacionElegida.ok ? String(cotizacionElegida.tarifa) : "";
     const caja = document.getElementById("reserva-opciones");
     if (caja) caja.innerHTML = htmlOpcionesReserva();
     return;
@@ -1387,13 +1493,18 @@ root().addEventListener("click", async (event) => {
   if (usar) {
     const fechas = fechasDisponibilidad();
     if (!fechas.ok) return alertError(fechas.error);
+    const personasUso = Math.max(1, Number(state.disponibilidad.personas) || 1);
+    const cotizacionUso = tarifaParaPersonas(habitacionPorId(usar.dataset.usar), personasUso);
+    if (!cotizacionUso.ok) return alertError(cotizacionUso.motivo);
     state.precheck = {
       entrada: fechas.entrada,
       salida: fechas.salida,
       noches: fechas.noches,
       habitacionId: usar.dataset.usar,
-      tarifa: tarifaDeHabitacion(habitacionPorId(usar.dataset.usar), state.config?.tarifasPorTipo || {})
+      personas: personasUso,
+      tarifa: cotizacionUso.tarifa
     };
+    state.reservaForm = { ...state.reservaForm, personas: personasUso, entrada: fechas.entrada, salida: fechas.salida, noches: fechas.noches };
     state.habitacionSeleccionada = usar.dataset.usar;
     state.editarCheckin = false;
     location.hash = "";
@@ -1606,6 +1717,75 @@ const contactoDeReserva = async (data) => {
   return { clienteId: resultado.id, contactoNombre: nombre, contactoTelefono: telefono };
 };
 
+const confirmarCambioPersonas = async ({ reservacion = null, estadia = null, cantidad }) => {
+  const personas = Math.floor(Number(cantidad));
+  if (!Number.isInteger(personas) || personas < 1) return alertError("Indica la cantidad de huéspedes.");
+  const actual = reservacion || estadia;
+  const habitacion = habitacionPorId(actual?.habitacionId);
+  if (!actual || !habitacion) return alertError("No se encontró la habitación.");
+  const anterior = Math.max(1, Number(actual.cantidadHuespedes) || 1);
+  if (anterior === personas) return alertError("Esa ya es la cantidad de huéspedes.");
+  const preview = prepararCambioTarifa({
+    tarifaActual: actual.tarifa,
+    habitacion,
+    personas,
+    desde: reservacion ? reservacion.fechaEntrada : estadia.fechaEntrada,
+    hasta: reservacion ? reservacion.fechaSalida : estadia.fechaSalidaPrevista,
+    hoy: hoy()
+  });
+  if (!preview.ok) return alertError(preview.error);
+  let motivoCapacidad = "";
+  if (preview.excede) {
+    if (!esAdmin()) return alertError(`La habitación admite ${capacidadDe(habitacion)} personas. Solo administración puede autorizar la excepción.`);
+    motivoCapacidad = prompt("Supera la capacidad. Escribe el motivo de la autorización.") || "";
+    if (motivoCapacidad.trim().length < 3) return alertError("La autorización necesita un motivo.");
+  }
+  if (
+    !confirm(
+      `Huéspedes: ${anterior} → ${personas}. Precio por noche: ${formatCurrency(preview.tarifaAnterior)} → ${formatCurrency(preview.tarifaNueva)}. Diferencia por noche: ${formatCurrency(preview.diferenciaNoche)}. ${estadia ? "Noches que faltan" : "Noches de la reservación"}: ${preview.noches}. Total de la diferencia: ${formatCurrency(preview.total)}. Los cargos y pagos ya registrados no cambian. ¿Confirmar?`
+    )
+  ) {
+    return;
+  }
+  const resultado = await cambiarCantidadHuespedes({
+    reservacionId: reservacion?.id || "",
+    estadiaId: estadia?.id || "",
+    cantidad: personas,
+    tarifaEsperada: preview.tarifaNueva,
+    motivoCapacidad,
+    usuario: usuario()
+  });
+  if (resultado.duplicado) return alertSuccess("Esa cantidad ya estaba registrada.");
+  if (estadia && resultado.total > 0) {
+    await registrarCargoManual({
+      requestId: resultado.marca,
+      estadiaId: estadia.id,
+      descripcion: `Diferencia por cambio de ${anterior} a ${personas} huéspedes`,
+      cantidad: resultado.noches,
+      precio: resultado.diferenciaNoche,
+      tipoConsumo: "hospedaje",
+      usuario: usuario()
+    });
+  }
+  if (estadia && resultado.total < 0) {
+    await registrarMovimientoHotel({
+      movimientoId: resultado.marca,
+      estadiaId: estadia.id,
+      tipo: "ajuste_credito",
+      monto: Math.abs(resultado.total),
+      metodoPago: "ajuste",
+      observaciones: `Diferencia a favor por cambio de ${anterior} a ${personas} huéspedes`,
+      cuentaAplicada: "hospedaje",
+      usuario: usuario()
+    });
+  }
+  alertSuccess(
+    estadia
+      ? "Cantidad actualizada. La tarifa de apertura y los pagos anteriores siguen iguales."
+      : "Cantidad actualizada. El anticipo no cambió y la nueva tarifa quedó guardada en la reservación."
+  );
+};
+
 root().addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
@@ -1655,6 +1835,18 @@ root().addEventListener("submit", async (event) => {
     });
     return;
   }
+  if (form.id === "form-personas-reserva") {
+    const reserva = state.reservaciones.find((item) => item.id === form.dataset.reservaId);
+    if (!reserva) return alertError("No se encontró la reservación.");
+    await conBoton(boton, () => confirmarCambioPersonas({ reservacion: reserva, cantidad: data.cantidad }));
+    return;
+  }
+  if (form.id === "form-personas-estadia") {
+    const estadia = estadiaPorId(state.estadiaId);
+    if (!estadia) return alertError("No se encontró la estadía.");
+    await conBoton(boton, () => confirmarCambioPersonas({ estadia, cantidad: data.cantidad }));
+    return;
+  }
   if (form.id === "form-hab") {
     const { saveHabitacion } = await import("../../firebase/firestore.js");
     await conBoton(boton, async () => {
@@ -1665,6 +1857,7 @@ root().addEventListener("submit", async (event) => {
         tipo: safeText(data.tipo) || "Estándar",
         capacidad: Number(data.capacidad || 2),
         tarifa: Number(data.tarifa || 0),
+        ...(esAdmin() ? { tarifasPorPersonas: tarifasDesdeFormulario(data) } : {}),
         tarifaPersonalizada: data.tarifaPersonalizada === "" ? "" : Number(data.tarifaPersonalizada),
         caracteristicas: safeText(data.caracteristicas),
         observaciones: safeText(data.observaciones),
@@ -1688,6 +1881,17 @@ root().addEventListener("submit", async (event) => {
     const personas = Number(data.cantidadHuespedes || 1);
     const habitacion = habitacionPorId(habitacionId);
     const cupo = grupo ? grupo.reduce((suma, item) => suma + Number(item.capacidad || 1), 0) : capacidadDe(habitacion);
+    if (!plan && !grupo) {
+      const cotizacion = tarifaParaPersonas(habitacion, personas);
+      const escrita = data.tarifa === "" || data.tarifa === undefined ? 0 : Number(data.tarifa);
+      if (!cotizacion.ok && !(esAdmin() && escrita > 0)) return alertError(cotizacion.motivo);
+      if (cotizacion.ok && escrita > 0 && round2(escrita) !== cotizacion.tarifa && !esAdmin()) {
+        return alertError("Esa cantidad tiene un precio configurado. Solo administración puede usar otro.");
+      }
+    }
+    if (plan && plan.segmentos.some((item) => item.tarifa === null || item.tarifa === undefined)) {
+      return alertError(`Falta configurar el precio para ${personas} ${personas === 1 ? "persona" : "personas"}.`);
+    }
     if (personas > cupo) {
       if (!esAdmin()) return alertError(`Esa opción admite ${cupo} personas. Elige más habitaciones o pide autorización de administración.`);
       const motivoCapacidad = prompt("Supera la capacidad. Escribe el motivo de la autorización.");
@@ -1708,7 +1912,7 @@ root().addEventListener("submit", async (event) => {
         fechaEntrada: fechas.entrada,
         fechaSalida: fechas.salida,
         cantidadHuespedes: personas,
-        tarifa: Number(data.tarifa || 0) > 0 ? Number(data.tarifa) : tarifaDeHabitacion(habitacion, state.config?.tarifasPorTipo || {}),
+        tarifa: data.tarifa === "" || data.tarifa === undefined ? 0 : Number(data.tarifa),
         anticipo: { monto: Number(data.anticipo || 0), metodo: data.metodo, referencia: data.referencia || "" },
         observaciones: data.observaciones,
         huespedesAdicionales: String(data.acompanantes || "")
@@ -1751,6 +1955,13 @@ root().addEventListener("submit", async (event) => {
         reserva.fechaEntrada !== data.fechaEntrada ||
         reserva.fechaSalida !== data.fechaSalidaPrevista ||
         round2(reserva.tarifa || 0) !== round2(tarifaNueva));
+    if (reserva && Number(data.cantidadHuespedes || 1) !== Number(reserva.cantidadHuespedes || 1) && !esAdmin()) {
+      return alertError("Cambia la cantidad desde la reservación. Así se recalcula la tarifa antes del check-in.");
+    }
+    if (!reserva) {
+      const cotizacionEntrada = tarifaParaPersonas(habitacionPorId(data.habitacionId), Number(data.cantidadHuespedes || 1));
+      if (!cotizacionEntrada.ok && !(esAdmin() && tarifaNueva > 0)) return alertError(cotizacionEntrada.motivo);
+    }
     if (reserva && round2(reserva.tarifa || 0) !== round2(tarifaNueva) && !esAdmin()) {
       return alertError("La tarifa acordada solo puede cambiarla administración.");
     }
@@ -1812,18 +2023,28 @@ root().addEventListener("submit", async (event) => {
     const detalle = String(data.motivo || "").trim();
     if (!motivoTipo) return alertError("Elige el motivo del traslado.");
     if (motivoTipo === "Otro motivo" && detalle.length < 3) return alertError("Describe el otro motivo.");
+    const personasTraslado = Math.max(1, Number(estadia.cantidadHuespedes) || 1);
+    const cotizacion = tarifaParaPersonas(nueva, personasTraslado);
+    if (!cotizacion.ok) return alertError(cotizacion.motivo);
+    if (personasTraslado > capacidadDe(nueva)) {
+      if (!esAdmin()) return alertError(`Esa habitación admite ${capacidadDe(nueva)} personas. Solo administración puede autorizar el traslado.`);
+      const motivoCapacidad = prompt("La habitación nueva no alcanza. Escribe el motivo de la autorización.");
+      if (!motivoCapacidad || motivoCapacidad.trim().length < 3) return alertError("La autorización necesita un motivo.");
+      data.motivo = `${detalle} Autorización de capacidad: ${personasTraslado} personas. Motivo: ${motivoCapacidad.trim()}.`.trim();
+    }
     const diff = diferenciaTraslado({
       tarifaActual: estadia.tarifa,
-      tarifaNueva: tarifaDeHabitacion(nueva, state.config?.tarifasPorTipo || {}),
+      tarifaNueva: cotizacion.tarifa,
       desde: estadia.fechaEntrada,
       hasta: estadia.fechaSalidaPrevista,
       hoy: hoy()
     });
     const destino = motivoTipo === "Mantenimiento" ? "mantenimiento" : "limpieza";
     const aplicar = data.aplicarDiferencia === "on" && diff.total !== 0;
+    const motivoFinal = data.motivo || detalle || motivoTipo;
     if (
       !confirm(
-        `Habitación ${estadia.habitacionNumero} pasa a ${nueva.numero}. Capacidad ${capacidadDe(nueva)}. ${nueva.tipo || "Sin tipo"}. ${aplicar ? `Diferencia ${formatCurrency(diff.total)} en ${diff.noches} noches que faltan.` : "La tarifa ya cobrada no cambia."} La anterior queda en ${destino}. ¿Confirmar?`
+        `Traslado de ${personasTraslado} huéspedes. Habitación ${estadia.habitacionNumero} pasa a ${nueva.numero}. Capacidad ${capacidadDe(nueva)}. Precio por noche ${formatCurrency(estadia.tarifa || 0)} → ${formatCurrency(cotizacion.tarifa)}. Diferencia por noche ${formatCurrency(diff.diferenciaNoche)}. Noches que faltan: ${diff.noches}. Total de la diferencia: ${formatCurrency(diff.total)}. ${aplicar ? "Se aplicará solo a esas noches." : "Los cargos ya registrados no cambian."} ¿Confirmar?`
       )
     )
       return;
@@ -1831,7 +2052,7 @@ root().addEventListener("submit", async (event) => {
       const resultado = await trasladarHabitacion({
         estadiaId: estadia.id,
         habitacionNuevaId: nueva.id,
-        motivo: detalle || motivoTipo,
+        motivo: motivoFinal,
         motivoTipo,
         destino,
         usuario: usuario()

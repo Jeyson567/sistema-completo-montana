@@ -31,12 +31,14 @@ import {
   puedeAsignarHabitacion,
   intervaloHospedaje,
   intervalosSolapan,
+  diferenciaTraslado,
   rangoIncluyeFecha,
   resolverAnticipoCheckIn,
   round2,
   saldoTrasAnulacion,
   siguienteEstadoLimpieza,
-  tarifaDeHabitacion,
+  tarifaParaPersonas,
+  tarifaVigenteEstadia,
   validarMontoPago
 } from "../js/hotel-logic.js";
 
@@ -447,11 +449,13 @@ export const crearReservacion = async ({
     const tarifaNum = round2(tarifa);
     exigir(tarifaNum >= 0, "La tarifa no puede ser negativa.");
     const anticipoNum = round2(anticipo?.monto || 0);
-    if (anticipoNum > 0 && !varios) {
-      exigir(anticipoNum <= round2(noches * tarifaNum) || tarifaNum === 0, "El anticipo supera el hospedaje estimado.");
-    }
     if (anticipoNum > 0) exigir(!movSnap?.exists(), "Ese anticipo ya estaba registrado.");
-    if (!varios && !grupo && tarifaNum === 0) exigir(anticipoNum === 0, "No registres anticipo si la tarifa es cero.");
+    const personasReserva = Math.max(1, Number(cantidadHuespedes) || 1);
+    const precioDe = (pieza, cantidad) => {
+      const cotizacion = tarifaParaPersonas(pieza, cantidad);
+      exigir(cotizacion.ok, `${pieza.numero ? `Habitación ${pieza.numero}: ` : ""}${cotizacion.motivo}`);
+      return cotizacion.tarifa;
+    };
 
     const correlativo = siguienteCorrelativo(contadorSnap);
     const numero = formatearCorrelativo(correlativo, "R-");
@@ -488,7 +492,7 @@ export const crearReservacion = async ({
             desde: tramo.desde,
             hasta: tramo.hasta,
             noches: cantidad,
-            tarifa: tarifaDeHabitacion(pieza)
+            tarifa: precioDe(pieza, personasReserva)
           };
         })
       : [];
@@ -508,16 +512,24 @@ export const crearReservacion = async ({
         const pieza = { id: snap.id, ...snap.data() };
         const libre = validarRango(pieza, fechaEntrada, fechaSalida, hoy, false);
         exigir(libre.ok, libre.mensaje || "Una habitación del grupo ya no está libre en esas noches.");
-        const precio = tarifaDeHabitacion(pieza);
         habitacionesGrupo.push({
           habitacionId: id,
           habitacionNumero: pieza.numero || "",
           desde: fechaEntrada,
           hasta: fechaSalida,
           noches,
-          tarifa: precio,
-          capacidad: Number(pieza.capacidad || 1)
+          capacidad: Math.max(1, Number(pieza.capacidad) || 1),
+          pieza
         });
+      }
+      let restan = personasReserva;
+      for (const item of habitacionesGrupo) {
+        const asignadas = Math.min(item.capacidad, Math.max(restan, 0));
+        restan -= asignadas;
+        exigir(asignadas >= 1, `La habitación ${item.habitacionNumero || ""} no recibe huéspedes en este grupo.`);
+        item.personas = asignadas;
+        item.tarifa = precioDe(item.pieza, asignadas);
+        delete item.pieza;
       }
       const cupo = habitacionesGrupo.reduce((suma, item) => suma + Math.max(1, Number(item.capacidad) || 1), 0);
       const personas = Math.max(1, Number(cantidadHuespedes) || 1);
@@ -529,6 +541,32 @@ export const crearReservacion = async ({
     }
     const totalGrupo = round2(habitacionesGrupo.reduce((suma, item) => suma + item.noches * item.tarifa, 0));
     if (grupo && anticipoNum > totalGrupo) exigir(false, "El anticipo supera el hospedaje del grupo.");
+    let tarifaAplicada = tarifaNum;
+    if (!varios && !grupo) {
+      const cotizacion = tarifaParaPersonas(habitacion, personasReserva);
+      const perfilDe = async () => tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"));
+      const esAdministrador = async (mensaje) => {
+        const perfilSnap = await perfilDe();
+        exigir(perfilSnap.exists() && perfilSnap.data()?.activo === true && perfilSnap.data()?.rol === "admin", mensaje);
+      };
+      if (!cotizacion.ok) {
+        exigir(tarifaNum > 0, cotizacion.motivo);
+        await esAdministrador(cotizacion.motivo);
+        tarifaAplicada = tarifaNum;
+      } else if (tarifaNum > 0 && tarifaNum !== cotizacion.tarifa) {
+        await esAdministrador("Esa cantidad tiene un precio configurado. Solo administración puede usar otro.");
+        tarifaAplicada = tarifaNum;
+      } else {
+        tarifaAplicada = cotizacion.tarifa;
+      }
+      const cupoSimple = Math.max(1, Number(habitacion.capacidad) || 1);
+      if (personasReserva > cupoSimple) {
+        await esAdministrador("La capacidad no alcanza. Solo administración puede autorizar la excepción.");
+        exigir(String(observaciones || "").includes("Autorización de capacidad"), "La autorización necesita un motivo.");
+      }
+      if (tarifaAplicada === 0) exigir(anticipoNum === 0, "No registres anticipo si la tarifa es cero.");
+      if (anticipoNum > 0) exigir(anticipoNum <= round2(noches * tarifaAplicada), "El anticipo supera el hospedaje estimado.");
+    }
     const periodo = { id: requestId, tipo: "reservacion", desde: fechaEntrada, hasta: fechaSalida, estado };
     const periodos = [...periodosDe(habitacion), periodo];
 
@@ -544,10 +582,10 @@ export const crearReservacion = async ({
       habitacionNumero: habitacion.numero ?? "",
       fechaEntrada,
       fechaSalida,
-      cantidadHuespedes: Math.max(1, Number(cantidadHuespedes) || 1),
-      tarifa: varios ? segmentosGuardados[0].tarifa : grupo ? habitacionesGrupo[0].tarifa : tarifaNum,
+      cantidadHuespedes: personasReserva,
+      tarifa: varios ? segmentosGuardados[0].tarifa : grupo ? habitacionesGrupo[0].tarifa : tarifaAplicada,
       noches: varios ? segmentosGuardados.reduce((suma, item) => suma + item.noches, 0) : noches,
-      totalEstimado: varios ? totalSegmentos : grupo ? totalGrupo : round2(noches * tarifaNum),
+      totalEstimado: varios ? totalSegmentos : grupo ? totalGrupo : round2(noches * tarifaAplicada),
       ...(varios ? { segmentos: segmentosGuardados } : {}),
       ...(grupo ? { habitaciones: habitacionesGrupo } : {}),
       anticipoMonto: anticipoNum,
@@ -768,9 +806,8 @@ export const realizarCheckIn = async (input) => {
     exigir(disponibilidad.ok, disponibilidad.mensaje);
     const noches = nochesEntre(input.fechaEntrada, input.fechaSalidaPrevista);
     exigir(noches, "Revisa las fechas de entrada y salida.");
-    const tarifa = round2(input.tarifa);
+    let tarifa = round2(input.tarifa);
     exigir(tarifa >= 0, "La tarifa no puede ser negativa.");
-    const totalHospedaje = round2(noches * tarifa);
     const config = configSnap.exists() ? configSnap.data() : {};
     const cliente = clienteSnap?.exists() ? clienteSnap.data() : null;
     const reserva = reservaSnap?.exists() ? reservaSnap.data() : null;
@@ -781,6 +818,23 @@ export const realizarCheckIn = async (input) => {
       exigir(reservaSnap.exists(), "La reservación no existe.");
       exigir(["pendiente", "confirmada"].includes(reserva.estado), "La reservación no está vigente.");
     }
+    if (!reserva) {
+      const personasWalk = Math.max(1, Number(input.cantidadHuespedes) || 1);
+      const cotizacion = tarifaParaPersonas(habitacion, personasWalk);
+      const exigirAdmin = async (mensaje) => {
+        const perfilSnap = await tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"));
+        exigir(perfilSnap.exists() && perfilSnap.data()?.activo === true && perfilSnap.data()?.rol === "admin", mensaje);
+      };
+      if (!cotizacion.ok) {
+        exigir(tarifa > 0, cotizacion.motivo);
+        await exigirAdmin(cotizacion.motivo);
+      } else if (tarifa === 0 || tarifa === cotizacion.tarifa) {
+        tarifa = cotizacion.tarifa;
+      } else {
+        await exigirAdmin("Esa cantidad tiene un precio configurado. Solo administración puede usar otro.");
+      }
+    }
+    const totalHospedaje = round2(noches * tarifa);
     const cambiaHabitacion = Boolean(reserva && reserva.habitacionId !== input.habitacionId);
     const cambianFechas = Boolean(
       reserva && (reserva.fechaEntrada !== input.fechaEntrada || reserva.fechaSalida !== input.fechaSalidaPrevista)
@@ -1296,7 +1350,7 @@ export const realizarCheckout = async ({
     const nochesReales = nochesEntre(estadia.fechaEntrada, fechaSalidaReal);
     exigir(nochesReales, "La fecha de salida no es válida.");
     const diff = nochesReales - Number(estadia.noches || 0);
-    const tarifa = round2(estadia.tarifa || 0);
+    const tarifa = tarifaVigenteEstadia(estadia);
     let totalCargos = round2(estadia.totalCargos || 0);
     let totalCreditos = round2(estadia.totalCreditos || 0);
     let totalPagado = round2(estadia.totalPagado || 0);
@@ -1494,11 +1548,14 @@ export const trasladarHabitacion = async ({ estadiaId, habitacionNuevaId, motivo
       return intervalosSolapan(rango, intervaloHospedaje(item.desde, item.hasta));
     });
     exigir(!ocupada, "La habitación nueva ya tiene una ocupación en esas fechas.");
-    const tarifaNueva = round2(
-      nueva.tarifaPersonalizada !== undefined && nueva.tarifaPersonalizada !== null && nueva.tarifaPersonalizada !== ""
-        ? Number(nueva.tarifaPersonalizada)
-        : Number(nueva.tarifa || 0)
-    );
+    const personasTraslado = Math.max(1, Number(estadia.cantidadHuespedes) || 1);
+    const cotizacionTraslado = tarifaParaPersonas(nueva, personasTraslado);
+    exigir(cotizacionTraslado.ok, cotizacionTraslado.motivo);
+    if (personasTraslado > Math.max(1, Number(nueva.capacidad) || 1)) {
+      exigir(perfil.rol === "admin", "Esa habitación admite menos personas. Solo administración puede autorizar el traslado.");
+      exigir(String(motivo).includes("Autorización de capacidad"), "La autorización necesita un motivo.");
+    }
+    const tarifaNueva = cotizacionTraslado.tarifa;
     const tarifaAnterior = round2(estadia.tarifa || 0);
     const marca = `tras_${estadiaId}_${habitacionNuevaId}`;
     if (estadia.ultimoTrasladoId === marca) return { duplicado: true, id: estadiaId };
@@ -1594,6 +1651,149 @@ export const trasladarHabitacion = async ({ estadiaId, habitacionNuevaId, motivo
       });
     }
     return { duplicado: false, id: estadiaId, tarifaAnterior, tarifaNueva, destinoAnterior };
+  });
+};
+
+export const cambiarCantidadHuespedes = async ({
+  reservacionId = "",
+  estadiaId = "",
+  cantidad,
+  tarifaEsperada,
+  motivoCapacidad = "",
+  usuario
+}) => {
+  const personas = Math.floor(Number(cantidad));
+  exigir(Number.isInteger(personas) && personas >= 1, "Indica la cantidad de huéspedes.");
+  const motivo = String(motivoCapacidad || "").trim();
+  if (reservacionId) {
+    const reservaRef = ref(COLECCIONES_HOTEL.reservaciones, reservacionId);
+    return runTransaction(db, async (tx) => {
+      const reservaSnap = await tx.get(reservaRef);
+      exigir(reservaSnap.exists(), "La reservación no existe.");
+      const reserva = reservaSnap.data();
+      exigir(["pendiente", "confirmada"].includes(reserva.estado), "Esa reservación ya no se puede modificar.");
+      exigir(!(Array.isArray(reserva.segmentos) && reserva.segmentos.length > 1), "Esta reservación cambia de habitación. Ajusta cada tramo al confirmarla.");
+      exigir(!(Array.isArray(reserva.habitaciones) && reserva.habitaciones.length > 1), "En un grupo, la cantidad se reparte al crear la reservación.");
+      if (Math.max(1, Number(reserva.cantidadHuespedes) || 1) === personas) return { duplicado: true, id: reservacionId };
+      const roomSnap = await tx.get(ref(colecciones.habitaciones, reserva.habitacionId));
+      const perfilSnap = await tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"));
+      exigir(roomSnap.exists(), "No se encontró la habitación.");
+      const perfil = perfilSnap.exists() ? perfilSnap.data() : {};
+      exigir(perfil.activo === true && ["admin", "caja"].includes(perfil.rol), "No tienes permiso para cambiar la cantidad.");
+      const habitacion = { id: roomSnap.id, ...roomSnap.data() };
+      const cotizacion = tarifaParaPersonas(habitacion, personas);
+      exigir(cotizacion.ok, cotizacion.motivo);
+      exigir(round2(tarifaEsperada) === cotizacion.tarifa, "El precio cambió. Vuelve a revisar la diferencia antes de confirmar.");
+      const cupo = Math.max(1, Number(habitacion.capacidad) || 1);
+      let observaciones = String(reserva.observaciones || "");
+      if (personas > cupo) {
+        exigir(perfil.rol === "admin", "La capacidad no alcanza. Solo administración puede autorizar la excepción.");
+        exigir(motivo.length >= 3, "La autorización necesita un motivo.");
+        const nota = `Autorización de capacidad: ${personas} personas. Motivo: ${motivo}.`;
+        if (!observaciones.includes(nota)) observaciones = `${observaciones} ${nota}`.trim();
+      }
+      const tarifaAnterior = round2(reserva.tarifa || 0);
+      const diff = diferenciaTraslado({
+        tarifaActual: tarifaAnterior,
+        tarifaNueva: cotizacion.tarifa,
+        desde: reserva.fechaEntrada,
+        hasta: reserva.fechaSalida,
+        hoy: hoyISO()
+      });
+      const partes = ahoraPartes();
+      const historial = Array.isArray(reserva.historialTarifas) ? reserva.historialTarifas : [];
+      const noches = nochesEntre(reserva.fechaEntrada, reserva.fechaSalida) || reserva.noches || diff.noches;
+      tx.update(reservaRef, {
+        cantidadHuespedes: personas,
+        tarifa: cotizacion.tarifa,
+        noches,
+        totalEstimado: round2(noches * cotizacion.tarifa),
+        observaciones,
+        historialTarifas: [
+          ...historial,
+          {
+            cantidadAnterior: Math.max(1, Number(reserva.cantidadHuespedes) || 1),
+            cantidadNueva: personas,
+            tarifaAnterior,
+            tarifaNueva: cotizacion.tarifa,
+            diferenciaNoche: diff.diferenciaNoche,
+            noches: diff.noches,
+            total: diff.total,
+            fecha: partes.fecha,
+            hora: partes.hora,
+            usuarioId: usuario?.uid || "",
+            usuarioNombre: perfil.nombre || usuario?.nombre || "hotel"
+          }
+        ],
+        fechaActualizacion: serverTimestamp()
+      });
+      return { duplicado: false, tipo: "reservacion", id: reservacionId, tarifaAnterior, tarifaNueva: cotizacion.tarifa, ...diff };
+    });
+  }
+  exigir(estadiaId, "Falta la reservación o la estadía.");
+  const estadiaRef = ref(COLECCIONES_HOTEL.estadias, estadiaId);
+  return runTransaction(db, async (tx) => {
+    const estadiaSnap = await tx.get(estadiaRef);
+    exigir(estadiaSnap.exists(), "La estadía no existe.");
+    const estadia = estadiaSnap.data();
+    exigir(estadia.estado === "abierta", "Solo se cambia la cantidad en una estadía abierta.");
+    if (Math.max(1, Number(estadia.cantidadHuespedes) || 1) === personas) return { duplicado: true, id: estadiaId };
+    const roomSnap = await tx.get(ref(colecciones.habitaciones, estadia.habitacionId));
+    const perfilSnap = await tx.get(ref(colecciones.usuarios, usuario?.uid || "sin-usuario"));
+    exigir(roomSnap.exists(), "No se encontró la habitación.");
+    const perfil = perfilSnap.exists() ? perfilSnap.data() : {};
+    exigir(perfil.activo === true && ["admin", "caja"].includes(perfil.rol), "No tienes permiso para cambiar la cantidad.");
+    const habitacion = { id: roomSnap.id, ...roomSnap.data() };
+    const cotizacion = tarifaParaPersonas(habitacion, personas);
+    exigir(cotizacion.ok, cotizacion.motivo);
+    exigir(round2(tarifaEsperada) === cotizacion.tarifa, "El precio cambió. Vuelve a revisar la diferencia antes de confirmar.");
+    const cupo = Math.max(1, Number(habitacion.capacidad) || 1);
+    if (personas > cupo) {
+      exigir(perfil.rol === "admin", "La capacidad no alcanza. Solo administración puede autorizar la excepción.");
+      exigir(motivo.length >= 3, "La autorización necesita un motivo.");
+    }
+    const tarifaAnterior = round2(estadia.tarifa || 0);
+    const diff = diferenciaTraslado({
+      tarifaActual: tarifaAnterior,
+      tarifaNueva: cotizacion.tarifa,
+      desde: estadia.fechaEntrada,
+      hasta: estadia.fechaSalidaPrevista,
+      hoy: hoyISO()
+    });
+    const partes = ahoraPartes();
+    const historial = Array.isArray(estadia.cambiosHuespedes) ? estadia.cambiosHuespedes : [];
+    const marca = `per_${estadiaId}_${historial.length + 1}`;
+    tx.update(estadiaRef, {
+      cantidadHuespedes: personas,
+      cambiosHuespedes: [
+        ...historial,
+        {
+          id: marca,
+          cantidadAnterior: Math.max(1, Number(estadia.cantidadHuespedes) || 1),
+          cantidadNueva: personas,
+          tarifaAnterior,
+          tarifaNueva: cotizacion.tarifa,
+          diferenciaNoche: diff.diferenciaNoche,
+          noches: diff.noches,
+          total: diff.total,
+          motivo: motivo,
+          fecha: partes.fecha,
+          hora: partes.hora,
+          usuarioId: usuario?.uid || "",
+          usuarioNombre: perfil.nombre || usuario?.nombre || "hotel"
+        }
+      ],
+      fechaActualizacion: serverTimestamp()
+    });
+    return {
+      duplicado: false,
+      tipo: "estadia",
+      id: estadiaId,
+      marca,
+      tarifaAnterior,
+      tarifaNueva: cotizacion.tarifa,
+      ...diff
+    };
   });
 };
 

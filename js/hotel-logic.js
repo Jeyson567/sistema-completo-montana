@@ -472,7 +472,7 @@ const cubrirNoches = (noches, habitaciones, contexto, forzarPrimera = "") => {
       desde: noches[indice],
       hasta: sumarDiasISO(ultima, 1),
       noches: fin - indice,
-      tarifa: tarifaDeHabitacion(elegida, contexto.tarifasPorTipo || {})
+      tarifa: tarifaParaPersonas(elegida, contexto.personas || 1).tarifa
     });
     indice = fin;
   }
@@ -518,7 +518,8 @@ const fichaPieza = (habitacion, contexto) => ({
   piso: habitacion.piso || "",
   tipo: habitacion.tipo || "",
   capacidad: capacidadDe(habitacion),
-  tarifa: tarifaDeHabitacion(habitacion, contexto.tarifasPorTipo || {})
+  tarifasPorPersonas: habitacion.tarifasPorPersonas || {},
+  tarifa: tarifaParaPersonas(habitacion, contexto.personas || 1).tarifa
 });
 
 /** Varias habitaciones libres, las menos posibles, sin tocar reservas confirmadas. */
@@ -530,11 +531,25 @@ const combinarPorCapacidad = (completas, personas, contexto) => {
   const firmas = new Set();
   const buscar = (inicio, elegidas, suma) => {
     if (grupos.length >= 8 || elegidas.length > 4) return;
-    if (elegidas.length >= 2 && suma >= personas) {
+      if (elegidas.length >= 2 && suma >= personas) {
       const firma = elegidas.map((item) => item.habitacionId).join(",");
       if (!firmas.has(firma)) {
         firmas.add(firma);
-        grupos.push({ habitaciones: elegidas.slice(), capacidad: suma, personas });
+        let restan = personas;
+        const habitaciones = elegidas.map((pieza) => {
+          const asignadas = Math.min(pieza.capacidad, Math.max(restan, 0));
+          restan -= asignadas;
+          const cotizacion = tarifaParaPersonas({ tarifasPorPersonas: pieza.tarifasPorPersonas }, asignadas);
+          return {
+            ...pieza,
+            personas: asignadas,
+            tarifa: asignadas > 0 && cotizacion.ok ? cotizacion.tarifa : null,
+            tarifaMotivo: cotizacion.motivo
+          };
+        });
+        if (habitaciones.every((item) => item.personas > 0)) {
+          grupos.push({ habitaciones, capacidad: suma, personas });
+        }
       }
       return;
     }
@@ -549,7 +564,7 @@ const combinarPorCapacidad = (completas, personas, contexto) => {
 
 export const proponerAlojamiento = (habitaciones, desde, hasta, personas = 1, contexto = {}) => {
   const cantidad = Math.max(1, Number(personas) || 1);
-  const base = proponerAlternativas(habitaciones, desde, hasta, contexto);
+  const base = proponerAlternativas(habitaciones, desde, hasta, { ...contexto, personas: cantidad });
   const conCupo = (item) => ({ ...item, capacidad: capacidadDe(item.habitacion), cabe: capacidadDe(item.habitacion) >= cantidad });
   const completas = base.completas.map(conCupo);
   const parciales = base.parciales.map(conCupo);
@@ -560,7 +575,7 @@ export const proponerAlojamiento = (habitaciones, desde, hasta, personas = 1, co
     parciales,
     suficientes: completas.filter((item) => item.cabe),
     pequenas: completas.filter((item) => !item.cabe),
-    grupos: combinarPorCapacidad(base.completas, cantidad, contexto)
+    grupos: combinarPorCapacidad(base.completas, cantidad, { ...contexto, personas: cantidad })
   };
 };
 
@@ -570,6 +585,21 @@ export const diferenciaTraslado = ({ tarifaActual = 0, tarifaNueva = 0, desde, h
   const noches = nochesEntre(inicio, hasta) || 0;
   const diferenciaNoche = round2(Number(tarifaNueva || 0) - Number(tarifaActual || 0));
   return { noches, diferenciaNoche, total: round2(noches * diferenciaNoche), desde: inicio, hasta };
+};
+
+/** Compara la tarifa ya guardada con la tarifa de la nueva cantidad. No modifica cargos. */
+export const prepararCambioTarifa = ({ tarifaActual = 0, habitacion, personas, desde, hasta, hoy }) => {
+  const cotizacion = tarifaParaPersonas(habitacion, personas);
+  if (!cotizacion.ok) return { ok: false, error: cotizacion.motivo, tarifaNueva: null };
+  const diff = diferenciaTraslado({ tarifaActual, tarifaNueva: cotizacion.tarifa, desde, hasta, hoy });
+  return {
+    ok: true,
+    error: "",
+    tarifaAnterior: round2(Number(tarifaActual) || 0),
+    tarifaNueva: cotizacion.tarifa,
+    excede: Math.floor(Number(personas)) > capacidadDe(habitacion),
+    ...diff
+  };
 };
 
 export const resumenEstadoHabitacion = (habitacion, contexto = {}) => {
@@ -1022,6 +1052,34 @@ export const minutosEntre = (inicio, fin) => {
 
 export const formatearCorrelativo = (numero, prefijo, ancho = 5) =>
   `${prefijo}${String(numero).padStart(ancho, "0")}`;
+
+/** Precio de esa cantidad. No multiplica la tarifa de una persona ni rellena un precio vacío. */
+export const tarifaParaPersonas = (habitacion, personas) => {
+  const cantidad = Math.floor(Number(personas));
+  if (!Number.isInteger(cantidad) || cantidad < 1) {
+    return { ok: false, tarifa: null, motivo: "Indica la cantidad de huéspedes." };
+  }
+  const mapa = habitacion?.tarifasPorPersonas;
+  const crudo = mapa && typeof mapa === "object" ? mapa[String(cantidad)] : undefined;
+  const numero = crudo === "" || crudo === undefined || crudo === null ? null : Number(crudo);
+  if (numero === null || !Number.isFinite(numero) || numero < 0) {
+    return {
+      ok: false,
+      tarifa: null,
+      motivo: `Falta configurar el precio para ${cantidad} ${cantidad === 1 ? "persona" : "personas"}.`
+    };
+  }
+  return { ok: true, tarifa: round2(numero), motivo: "" };
+};
+
+export const totalPorNoches = (tarifa, noches) => round2(Number(tarifa || 0) * (Number(noches) || 0));
+
+/** La tarifa de apertura sigue en estadia.tarifa. Las noches aún no liquidadas usan el último cambio confirmado. */
+export const tarifaVigenteEstadia = (estadia) => {
+  const cambios = Array.isArray(estadia?.cambiosHuespedes) ? estadia.cambiosHuespedes : [];
+  const ultima = cambios.length ? Number(cambios[cambios.length - 1]?.tarifaNueva) : Number(estadia?.tarifa);
+  return Number.isFinite(ultima) && ultima >= 0 ? round2(ultima) : 0;
+};
 
 export const tarifaDeHabitacion = (habitacion, tarifasPorTipo = {}) => {
   if (habitacion && habitacion.tarifaPersonalizada !== undefined && habitacion.tarifaPersonalizada !== null && habitacion.tarifaPersonalizada !== "") {

@@ -313,6 +313,22 @@ service cloud.firestore {
         && saldoCuadra(despues);
     }
 
+    function cambioCantidadHuespedes() {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      return antes.estado == "abierta"
+        && despues.estado == "abierta"
+        && despues.clienteId == antes.clienteId
+        && despues.habitacionId == antes.habitacionId
+        && despues.tarifa == antes.tarifa
+        && despues.totalCargos == antes.totalCargos
+        && despues.totalPagado == antes.totalPagado
+        && despues.totalCreditos == antes.totalCreditos
+        && despues.saldoPendiente == antes.saldoPendiente
+        && despues.cantidadHuespedes != antes.cantidadHuespedes
+        && saldoCuadra(despues);
+    }
+
     function liberaPorTraslado(habitacionId) {
       let activa = resource.data.get("estadiaActivaId", "");
       return activa is string
@@ -484,8 +500,11 @@ service cloud.firestore {
 
     match /habitaciones/{docId} {
       allow read: if esAdmin() || esCaja() || esMesero();
-      allow create: if recepcion();
-      allow update: if recepcion() && (conservaEstadiaAbierta() || liberaPorTraslado(docId) || recibeTraslado(docId)) && soloDisponibleSiLimpiezaTerminada();
+      allow create: if recepcion() && (!request.resource.data.keys().hasAny(["tarifasPorPersonas"]) || esAdmin());
+      allow update: if recepcion()
+        && (conservaEstadiaAbierta() || liberaPorTraslado(docId) || recibeTraslado(docId))
+        && soloDisponibleSiLimpiezaTerminada()
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["tarifasPorPersonas"]) || esAdmin());
       allow delete: if esAdmin();
     }
 
@@ -582,7 +601,7 @@ service cloud.firestore {
           + request.resource.data.get("anticipoReservacionMonto", 0)
         )) < 0.02;
       allow update: if resource.data.estado == "abierta" && (
-        (recepcion() && (pagoEstadia(estadiaId) || creditoEstadia(estadiaId) || reversionEstadia(estadiaId) || anulacionEstadia() || cierreEstadia(estadiaId) || cargoEstadia(estadiaId) || trasladoEstadia()))
+        (recepcion() && (pagoEstadia(estadiaId) || creditoEstadia(estadiaId) || reversionEstadia(estadiaId) || anulacionEstadia() || cierreEstadia(estadiaId) || cargoEstadia(estadiaId) || trasladoEstadia() || cambioCantidadHuespedes()))
         || (esMesero() && cargoEstadia(estadiaId) && getAfter(ventaPath(request.resource.data.ultimoCargoId)).data.get("tipoConsumo", "") != "hospedaje")
       );
       allow delete: if false;

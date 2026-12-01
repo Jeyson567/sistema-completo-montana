@@ -26,6 +26,10 @@ import {
   resolverFechasEstadia,
   buscarRecepcion,
   tarifaDeHabitacion,
+  tarifaParaPersonas,
+  totalPorNoches,
+  prepararCambioTarifa,
+  tarifaVigenteEstadia,
   clasificarHabitacionEnIntervalo,
   contactosSinExpediente,
   enlaceWhatsappContacto,
@@ -517,4 +521,65 @@ test("la regularización no duplica tareas ni toca habitaciones libres", () => {
   assert.equal(conTarea.crear.length, 0);
   const conEstadia = planRegularizacionLimpieza([{ id: "h9", estado: "limpieza", estadiaActivaId: "e1" }], []);
   assert.equal(conEstadia.crear.length, 0);
+});
+
+test("la tarifa depende de la cantidad y no se inventa", () => {
+  const individual = { id: "h101", numero: "101", estado: "disponible", capacidad: 2, tarifa: 999, tarifasPorPersonas: { "1": 150, "2": 200 } };
+  const triple = { id: "h102", numero: "102", estado: "disponible", capacidad: 3, tarifa: 999, tarifasPorPersonas: { "1": 180, "2": 240, "3": 280 } };
+  const libre = { hoy: "2026-12-01", estadias: [], reservaciones: [] };
+
+  assert.equal(tarifaParaPersonas(individual, 1).tarifa, 150);
+  assert.equal(tarifaParaPersonas(individual, 2).tarifa, 200);
+  assert.notEqual(tarifaParaPersonas(individual, 2).tarifa, 300);
+  assert.equal(tarifaParaPersonas(triple, 3).tarifa, 280);
+
+  const sinDoble = tarifaParaPersonas({ capacidad: 3, tarifa: 180, tarifasPorPersonas: { "1": 180 } }, 2);
+  assert.equal(sinDoble.ok, false);
+  assert.equal(sinDoble.tarifa, null);
+  assert.match(sinDoble.motivo, /Falta configurar el precio para 2/);
+
+  const buscaDos = proponerAlojamiento([individual], "2026-12-01", "2026-12-04", 2, libre);
+  assert.equal(buscaDos.suficientes.length, 1);
+  assert.equal(tarifaParaPersonas(buscaDos.suficientes[0].habitacion, buscaDos.personas).tarifa, 200);
+  assert.equal(buscaDos.noches.length, 3);
+  assert.equal(totalPorNoches(200, buscaDos.noches.length), 600);
+
+  const sube = prepararCambioTarifa({ tarifaActual: 150, habitacion: individual, personas: 2, desde: "2026-12-01", hasta: "2026-12-04", hoy: "2026-12-01" });
+  assert.equal(sube.ok, true);
+  assert.equal(sube.tarifaAnterior, 150);
+  assert.equal(sube.tarifaNueva, 200);
+  assert.equal(sube.diferenciaNoche, 50);
+  assert.equal(sube.noches, 3);
+  assert.equal(sube.total, 150);
+
+  const baja = prepararCambioTarifa({ tarifaActual: 200, habitacion: individual, personas: 1, desde: "2026-12-01", hasta: "2026-12-04", hoy: "2026-12-01" });
+  assert.equal(baja.tarifaNueva, 150);
+  assert.equal(baja.diferenciaNoche, -50);
+  assert.equal(baja.total, -150);
+
+  const traslado = prepararCambioTarifa({ tarifaActual: 200, habitacion: triple, personas: 2, desde: "2026-12-01", hasta: "2026-12-05", hoy: "2026-12-01" });
+  assert.equal(traslado.tarifaNueva, 240);
+  assert.equal(traslado.noches, 4);
+  assert.equal(traslado.total, 160);
+  assert.equal(traslado.excede, false);
+
+  const enEstadia = prepararCambioTarifa({ tarifaActual: 150, habitacion: individual, personas: 2, desde: "2026-12-01", hasta: "2026-12-05", hoy: "2026-12-03" });
+  assert.equal(enEstadia.noches, 2);
+  assert.equal(enEstadia.diferenciaNoche, 50);
+  assert.equal(enEstadia.total, 100);
+
+  const reservaAnterior = { tarifa: 100, cantidadHuespedes: 1 };
+  assert.equal(reservaAnterior.tarifa, 100);
+  assert.notEqual(reservaAnterior.tarifa, tarifaParaPersonas(individual, 1).tarifa);
+  const estadiaAbierta = {
+    tarifa: 150,
+    cambiosHuespedes: [{ tarifaAnterior: 150, tarifaNueva: 200 }]
+  };
+  assert.equal(estadiaAbierta.tarifa, 150);
+  assert.equal(tarifaVigenteEstadia(estadiaAbierta), 200);
+  assert.equal(tarifaVigenteEstadia({ tarifa: 150 }), 150);
+
+  const falta = prepararCambioTarifa({ tarifaActual: 150, habitacion: individual, personas: 3, desde: "2026-12-01", hasta: "2026-12-03", hoy: "2026-12-01" });
+  assert.equal(falta.ok, false);
+  assert.equal(falta.tarifaNueva, null);
 });

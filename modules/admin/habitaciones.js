@@ -35,14 +35,26 @@ const formFields = (raw) => {
         <input name="capacidad" type="number" min="1" class="input-base" value="${escapeHtml(data.capacidad ?? 2)}" />
       </div>
     </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${Array.from({ length: 8 }, (_, indice) => {
+        const cantidad = indice + 1;
+        const valor = data.tarifasPorPersonas?.[String(cantidad)];
+        const escrito = valor === undefined || valor === null || valor === "" ? "" : escapeHtml(String(valor));
+        return `<div>
+          <label class="block text-sm mb-1">Tarifa para ${cantidad} ${cantidad === 1 ? "persona" : "personas"}</label>
+          <input name="tarifaPersona${cantidad}" type="number" min="0" step="0.01" class="input-base" value="${escrito}" placeholder="Sin precio" />
+        </div>`;
+      }).join("")}
+    </div>
     <div>
       <label class="block text-sm mb-1">Descripción</label>
       <input name="descripcion" class="input-base" value="${escapeHtml(data.descripcion ?? "")}" />
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div>
-        <label class="block text-sm mb-1">Tarifa base</label>
+        <label class="block text-sm mb-1">Tarifa de referencia</label>
         <input name="tarifa" type="number" min="0" step="0.01" class="input-base" value="${escapeHtml(data.tarifa ?? 0)}" />
+        <p class="text-xs text-zinc-500 mt-1">No reemplaza el precio por cantidad. Las reservas ya confirmadas conservan su tarifa.</p>
       </div>
       <div>
         <label class="block text-sm mb-1">Características</label>
@@ -111,12 +123,21 @@ const openHabitacionModal = (item = null) => {
     onSubmit: async (fd) => {
       const numero = safeText(fd.get("numero"));
       if (!numero) throw new Error("Número obligatorio");
+      const capacidad = toNumber(fd.get("capacidad"), 2);
+      const tarifasPorPersonas = {};
+      for (let cantidad = 1; cantidad <= Math.min(Math.max(1, Math.floor(capacidad)), 8); cantidad += 1) {
+        const crudo = String(fd.get(`tarifaPersona${cantidad}`) ?? "").trim();
+        if (!crudo) continue;
+        const precio = Number(crudo);
+        if (Number.isFinite(precio) && precio >= 0) tarifasPorPersonas[String(cantidad)] = Math.round(precio * 100) / 100;
+      }
       await saveHabitacion(data?.id ?? null, {
         numero,
         descripcion: safeText(fd.get("descripcion")),
         tipo: safeText(fd.get("tipo")) || "Estándar",
-        capacidad: toNumber(fd.get("capacidad"), 2),
+        capacidad,
         tarifa: toNumber(fd.get("tarifa"), 0),
+        tarifasPorPersonas,
         caracteristicas: safeText(fd.get("caracteristicas")),
         observaciones: safeText(fd.get("observaciones")),
         huesped: safeText(fd.get("huesped")),
