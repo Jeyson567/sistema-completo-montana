@@ -144,6 +144,40 @@ button.gm-dia { height: 22px; border-radius: 6px; display: block; border: 0; pad
   .hotel-form .cols-2 { grid-template-columns: 1fr 1fr; }
 }
 
+.gm-reserva { display: grid; gap: 0.9rem; }
+.gm-modo { display: flex; gap: 0.5rem; }
+.gm-reserva .input-base { min-height: 3.1rem; font-size: 1.05rem; }
+.gm-buscar { width: 100%; min-height: 3.2rem; font-size: 1.05rem; }
+.gm-resultados {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.75rem;
+  margin-top: 0.4rem;
+}
+.reserva-opcion {
+  text-align: left;
+  border: 1px solid #e3dac8;
+  border-radius: 1rem;
+  background: #fff;
+  padding: 1rem;
+  display: grid;
+  gap: 0.2rem;
+  min-height: 8.5rem;
+  color: #292b2a;
+  width: 100%;
+}
+button.reserva-opcion { cursor: pointer; }
+.reserva-opcion strong { font-size: 1.45rem; color: #172b2a; }
+.reserva-opcion .precio { font-size: 1.2rem; font-weight: 700; color: #172b2a; }
+.reserva-opcion .aviso, .gm-aviso { color: #8f3d3a; font-weight: 700; }
+.reserva-opcion.seleccionada { border-color: #2f6b4f; box-shadow: inset 0 0 0 2px #2f6b4f; background: #f4faf6; }
+.gm-datos { display: grid; gap: 0.75rem; margin-top: 0.4rem; }
+.gm-check { display: flex; align-items: center; gap: 0.55rem; font-weight: 700; min-height: 2.8rem; }
+@media (min-width: 720px) {
+  .gm-resultados { grid-template-columns: 1fr 1fr; }
+  .gm-buscar { width: auto; min-width: 16rem; }
+}
+
 .contrato-hoja {
   width: 100%;
   max-width: 800px;

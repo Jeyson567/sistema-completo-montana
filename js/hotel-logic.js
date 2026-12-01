@@ -579,6 +579,29 @@ export const proponerAlojamiento = (habitaciones, desde, hasta, personas = 1, co
   };
 };
 
+/** Si esas noches no alcanzan, propone la misma estancia unos días antes o después. */
+export const alternativasDeFecha = (habitaciones, desde, hasta, personas = 1, contexto = {}) => {
+  const noches = nochesEntre(desde, hasta);
+  if (!noches) return [];
+  const hoy = contexto.hoy || "";
+  const opciones = [];
+  for (const delta of [-3, -2, -1, 1, 2, 3]) {
+    const entrada = sumarDiasISO(desde, delta);
+    const salida = sumarDiasISO(entrada, noches);
+    if (!entrada || !salida || (hoy && entrada < hoy)) continue;
+    const plan = proponerAlojamiento(habitaciones, entrada, salida, personas, contexto);
+    if (!plan.suficientes.length) continue;
+    opciones.push({
+      entrada,
+      salida,
+      noches,
+      disponibles: plan.suficientes.length,
+      numeros: plan.suficientes.slice(0, 3).map((item) => item.habitacion?.numero || "—")
+    });
+  }
+  return opciones.slice(0, 3);
+};
+
 /** La diferencia se calcula solo sobre las noches que faltan. Lo ya cobrado no cambia. */
 export const diferenciaTraslado = ({ tarifaActual = 0, tarifaNueva = 0, desde, hasta, hoy }) => {
   const inicio = hoy && desde && hoy > desde ? hoy : desde;
@@ -829,6 +852,27 @@ export const enlaceWhatsappContacto = (telefono, texto) => {
   if (tel.length < 8) return "";
   const internacional = tel.startsWith("502") ? tel : `502${tel}`;
   return `https://wa.me/${internacional}?text=${encodeURIComponent(String(texto || ""))}`;
+};
+
+export const textoRecordatorioReserva = ({ nombre = "", entrada = "", salida = "", habitacion = "", tipo = "confirmacion_reserva" } = {}) => {
+  const persona = String(nombre || "").trim() || "buenos días";
+  const textos = {
+    confirmacion_reserva: `Hola ${persona}. Te confirmamos tu reservación en GRAN MONTANA.`,
+    recordatorio_reserva: `Hola ${persona}. Te recordamos tu reservación próxima en GRAN MONTANA.`,
+    cambio_fecha: `Hola ${persona}. Te escribimos por un cambio de fechas en tu reservación.`,
+    cambio_habitacion: `Hola ${persona}. Te escribimos por un cambio de habitación.`,
+    cancelacion: `Hola ${persona}. Tu reservación en GRAN MONTANA quedó cancelada.`,
+    anticipo: `Hola ${persona}. Registramos el anticipo de tu reservación.`,
+    llegada: `Hola ${persona}. Te esperamos en GRAN MONTANA. Confirma si mantienes tu llegada.`,
+    hora_checkin: `Hola ${persona}. El ingreso se atiende en recepción a la hora acordada.`,
+    checkout: `Hola ${persona}. Te recordamos la hora de salida de tu habitación.`,
+    saldo: `Hola ${persona}. Queda un saldo pendiente de tu estadía. Podemos ayudarte a revisarlo.`,
+    personalizado: `Hola ${persona}. `
+  };
+  const base = textos[tipo] || textos.personalizado;
+  const fechas = entrada && salida ? ` Entrada ${entrada}, salida ${salida}.` : "";
+  const pieza = habitacion ? ` Habitación ${habitacion}.` : "";
+  return `${base}${fechas}${pieza}`.trim();
 };
 
 export const prepararRecordatorio = ({ nombre, telefono, mensaje, cuando = "ahora", fecha = "", hora = "" } = {}) => {

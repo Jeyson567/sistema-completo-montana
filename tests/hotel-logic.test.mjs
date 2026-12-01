@@ -36,7 +36,9 @@ import {
   expedienteCliente,
   diferenciaTraslado,
   prepararRecordatorio,
+  textoRecordatorioReserva,
   puedeCancelarRecordatorio,
+  alternativasDeFecha,
   proponerAlojamiento,
   proponerAlternativas,
   resumenEstadoHabitacion,
@@ -472,7 +474,11 @@ test("el expediente no se inventa y el recordatorio no se marca enviado", () => 
   assert.equal(expediente.deudas.length, 1);
   assert.equal(expediente.alertas.some((item) => item.nivel === "deuda"), true);
   assert.equal(expediente.alertas.some((item) => item.nivel === "observacion"), true);
-  const ahora = prepararRecordatorio({ nombre: "Ana", telefono: "55551234", mensaje: "Te esperamos.", cuando: "ahora" });
+  const texto = textoRecordatorioReserva({ nombre: "Ana", entrada: "1 dic", salida: "3 dic", habitacion: "101", tipo: "confirmacion_reserva" });
+  assert.match(texto, /Ana/);
+  assert.match(texto, /101/);
+  assert.equal(texto.includes("enviado"), false);
+  const ahora = prepararRecordatorio({ nombre: "Ana", telefono: "55551234", mensaje: texto, cuando: "ahora" });
   assert.equal(ahora.estado, "preparado");
   assert.equal(ahora.estado === "enviado", false);
   assert.ok(enlaceWhatsappContacto("55551234", "Hola").includes("wa.me/50255551234"));
@@ -578,6 +584,24 @@ test("la tarifa depende de la cantidad y no se inventa", () => {
   assert.equal(estadiaAbierta.tarifa, 150);
   assert.equal(tarifaVigenteEstadia(estadiaAbierta), 200);
   assert.equal(tarifaVigenteEstadia({ tarifa: 150 }), 150);
+  const ocupada = {
+    id: "h1",
+    numero: "101",
+    estado: "disponible",
+    capacidad: 2,
+    tarifasPorPersonas: { "1": 150, "2": 200 }
+  };
+  const bloqueo = {
+    hoy: "2026-12-01",
+    estadias: [],
+    reservaciones: [{ id: "r1", habitacionId: "h1", estado: "confirmada", fechaEntrada: "2026-12-01", fechaSalida: "2026-12-04" }]
+  };
+  assert.equal(proponerAlojamiento([ocupada], "2026-12-01", "2026-12-04", 2, bloqueo).suficientes.length, 0);
+  const cercanas = alternativasDeFecha([ocupada], "2026-12-01", "2026-12-04", 2, bloqueo);
+  assert.ok(cercanas.length >= 1);
+  const siguiente = proponerAlojamiento([ocupada], cercanas[0].entrada, cercanas[0].salida, 2, bloqueo);
+  assert.equal(siguiente.suficientes.length, 1);
+  assert.equal(tarifaParaPersonas(siguiente.suficientes[0].habitacion, 2).tarifa, 200);
 
   const falta = prepararCambioTarifa({ tarifaActual: 150, habitacion: individual, personas: 3, desde: "2026-12-01", hasta: "2026-12-03", hoy: "2026-12-01" });
   assert.equal(falta.ok, false);
